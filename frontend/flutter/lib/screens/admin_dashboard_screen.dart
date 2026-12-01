@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/api_config.dart';
+import '../services/announcements_api.dart';
 import '../services/complaints_api.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
@@ -18,8 +19,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   static const _statuses = ['Pending', 'Ongoing', 'Resolved'];
 
   List<Map<String, dynamic>> _complaints = [];
+  List<Map<String, dynamic>> _announcements = [];
   bool _isLoading = true;
+  bool _isLoadingAnnouncements = true;
   String? _loadError;
+  String? _announcementError;
   String _selectedStatus = _allStatuses;
   String _selectedCategory = _allCategories;
 
@@ -28,7 +32,26 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   @override
   void initState() {
     super.initState();
-    if (_isAdmin) _refreshComplaints();
+    if (_isAdmin) {
+      _refreshComplaints();
+      _refreshAnnouncements();
+    }
+  }
+
+  Future<void> _refreshAnnouncements() async {
+    if (!_isAdmin) return;
+    setState(() {
+      _isLoadingAnnouncements = true;
+      _announcementError = null;
+    });
+    try {
+      final announcements = await AnnouncementsApi.getAnnouncements();
+      if (mounted) setState(() => _announcements = announcements);
+    } catch (error) {
+      if (mounted) setState(() => _announcementError = error.toString());
+    } finally {
+      if (mounted) setState(() => _isLoadingAnnouncements = false);
+    }
   }
 
   Future<void> _refreshComplaints() async {
@@ -94,6 +117,99 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
   }
 
+  Future<void> _openAnnouncementEditor({
+    Map<String, dynamic>? announcement,
+  }) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return _AnnouncementEditorDialog(
+          announcement: announcement,
+          onSave:
+              ({required title, required content, required isEmergency}) async {
+                if (announcement == null) {
+                  await AnnouncementsApi.createAnnouncement(
+                    title: title,
+                    content: content,
+                    isEmergency: isEmergency,
+                  );
+                } else {
+                  final rawId = announcement['id'];
+                  final id = rawId is num
+                      ? rawId.toInt()
+                      : int.tryParse('$rawId');
+                  if (id == null || id <= 0) {
+                    throw const AnnouncementsApiException(
+                      'This announcement has an invalid ID.',
+                    );
+                  }
+                  await AnnouncementsApi.updateAnnouncement(
+                    id: id,
+                    title: title,
+                    content: content,
+                    isEmergency: isEmergency,
+                  );
+                }
+              },
+        );
+      },
+    );
+    if (saved == true) {
+      await _refreshAnnouncements();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            announcement == null
+                ? 'Announcement published.'
+                : 'Announcement updated.',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _deleteAnnouncement(Map<String, dynamic> announcement) async {
+    final rawId = announcement['id'];
+    final id = rawId is num ? rawId.toInt() : int.tryParse('$rawId');
+    if (id == null || id <= 0) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete announcement?'),
+        content: const Text(
+          'This announcement will be removed from the resident noticeboard.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    try {
+      await AnnouncementsApi.deleteAnnouncement(id);
+      await _refreshAnnouncements();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Announcement deleted.')));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.toString()), backgroundColor: Colors.red),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_isAdmin) {
@@ -126,14 +242,22 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         title: const Text('Admin Dashboard'),
         actions: [
           IconButton(
-            tooltip: 'Refresh complaints',
-            onPressed: _isLoading ? null : _refreshComplaints,
+            tooltip: 'Refresh dashboard',
+            onPressed: _isLoading && _isLoadingAnnouncements
+                ? null
+                : () async {
+                    await _refreshComplaints();
+                    await _refreshAnnouncements();
+                  },
             icon: const Icon(Icons.refresh),
           ),
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: _refreshComplaints,
+        onRefresh: () async {
+          await _refreshComplaints();
+          await _refreshAnnouncements();
+        },
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1120),
@@ -171,6 +295,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   resolved: resolvedCount,
                 ),
                 const SizedBox(height: 16),
+                _buildAnnouncementsSection(context),
+                const SizedBox(height: 16),
                 _buildFilters(context),
                 const SizedBox(height: 12),
                 if (_isLoading && _complaints.isEmpty)
@@ -202,6 +328,77 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAnnouncementsSection(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'ANNOUNCEMENTS',
+                        style: TextStyle(
+                          color: Color(0xFF21835F),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.2,
+                        ),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        'Community updates & emergency alerts',
+                        style: TextStyle(
+                          color: Color(0xFF173B2E),
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                FilledButton.icon(
+                  onPressed: () => _openAnnouncementEditor(),
+                  icon: const Icon(Icons.add),
+                  label: const Text('New post'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF176B4D),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            if (_isLoadingAnnouncements)
+              const Padding(
+                padding: EdgeInsets.all(20),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_announcementError != null)
+              _DashboardError(
+                message: _announcementError!,
+                onRetry: _refreshAnnouncements,
+              )
+            else if (_announcements.isEmpty)
+              const Text('No announcements posted yet.')
+            else
+              for (final announcement in _announcements)
+                _AdminAnnouncementCard(
+                  announcement: announcement,
+                  onEdit: () =>
+                      _openAnnouncementEditor(announcement: announcement),
+                  onDelete: () => _deleteAnnouncement(announcement),
+                ),
+          ],
         ),
       ),
     );
@@ -259,6 +456,250 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           },
         ),
       ),
+    );
+  }
+}
+
+class _AdminAnnouncementCard extends StatelessWidget {
+  const _AdminAnnouncementCard({
+    required this.announcement,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final Map<String, dynamic> announcement;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final emergency =
+        announcement['is_emergency'] == true ||
+        announcement['is_emergency'] == 1 ||
+        announcement['is_emergency'].toString() == '1';
+    final title = _complaintText(announcement, 'title', 'Announcement');
+    final content = _complaintText(
+      announcement,
+      'content',
+      'No details provided.',
+    );
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        leading: CircleAvatar(
+          backgroundColor: emergency
+              ? const Color(0xFFFDE7E7)
+              : const Color(0xFFE5F2E9),
+          foregroundColor: emergency
+              ? const Color(0xFFC74343)
+              : const Color(0xFF176B4D),
+          child: Icon(
+            emergency ? Icons.emergency_share_rounded : Icons.campaign_outlined,
+          ),
+        ),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+            if (emergency)
+              const Chip(
+                label: Text(
+                  'Emergency',
+                  style: TextStyle(
+                    color: Color(0xFFC74343),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                backgroundColor: Color(0xFFFDE7E7),
+                side: BorderSide.none,
+                visualDensity: VisualDensity.compact,
+              ),
+          ],
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 5),
+          child: Text(content, maxLines: 2, overflow: TextOverflow.ellipsis),
+        ),
+        trailing: Wrap(
+          children: [
+            IconButton(
+              tooltip: 'Edit',
+              onPressed: onEdit,
+              icon: const Icon(Icons.edit_outlined),
+            ),
+            IconButton(
+              tooltip: 'Delete',
+              onPressed: onDelete,
+              icon: const Icon(Icons.delete_outline, color: Colors.red),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AnnouncementEditorDialog extends StatefulWidget {
+  const _AnnouncementEditorDialog({required this.onSave, this.announcement});
+
+  final Map<String, dynamic>? announcement;
+  final Future<void> Function({
+    required String title,
+    required String content,
+    required bool isEmergency,
+  })
+  onSave;
+
+  @override
+  State<_AnnouncementEditorDialog> createState() =>
+      _AnnouncementEditorDialogState();
+}
+
+class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
+  late final TextEditingController _titleController;
+  late final TextEditingController _contentController;
+  late bool _isEmergency;
+  bool _isSaving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final announcement = widget.announcement;
+    _titleController = TextEditingController(
+      text: announcement == null ? '' : _complaintText(announcement, 'title'),
+    );
+    _contentController = TextEditingController(
+      text: announcement == null ? '' : _complaintText(announcement, 'content'),
+    );
+    _isEmergency =
+        announcement != null &&
+        (announcement['is_emergency'] == true ||
+            announcement['is_emergency'] == 1 ||
+            announcement['is_emergency'].toString() == '1');
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _contentController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final title = _titleController.text.trim();
+    final content = _contentController.text.trim();
+    if (title.isEmpty || content.isEmpty) {
+      setState(() => _error = 'Title and content are required.');
+      return;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _error = null;
+    });
+    try {
+      await widget.onSave(
+        title: title,
+        content: content,
+        isEmergency: _isEmergency,
+      );
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = error.toString();
+          _isSaving = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isEdit = widget.announcement != null;
+    return AlertDialog(
+      title: Text(isEdit ? 'Edit announcement' : 'New announcement'),
+      content: SizedBox(
+        width: 560,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: _titleController,
+                maxLength: 150,
+                enabled: !_isSaving,
+                decoration: const InputDecoration(labelText: 'Title'),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _contentController,
+                maxLines: 5,
+                maxLength: 5000,
+                enabled: !_isSaving,
+                decoration: const InputDecoration(
+                  labelText: 'Content',
+                  alignLabelWithHint: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _isEmergency,
+                onChanged: _isSaving
+                    ? null
+                    : (value) => setState(() => _isEmergency = value),
+                title: const Text(
+                  'Emergency Alert',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: const Text(
+                  'Highlight this post as urgent for residents.',
+                ),
+                activeThumbColor: const Color(0xFFC74343),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(_error!, style: const TextStyle(color: Colors.red)),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton.icon(
+          onPressed: _isSaving ? null : _save,
+          icon: _isSaving
+              ? const SizedBox(
+                  width: 17,
+                  height: 17,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.publish_outlined),
+          label: Text(
+            _isSaving ? 'Saving...' : (isEdit ? 'Update' : 'Publish'),
+          ),
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF176B4D),
+          ),
+        ),
+      ],
     );
   }
 }

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../services/api_config.dart';
+import '../services/announcements_api.dart';
 import '../services/auth_api.dart';
 import '../services/complaints_api.dart';
 import 'admin_dashboard_screen.dart';
@@ -21,8 +22,11 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   List<Map<String, dynamic>> _complaints = [];
+  List<Map<String, dynamic>> _announcements = [];
   bool _isLoading = true;
+  bool _isLoadingAnnouncements = true;
   String? _loadError;
+  String? _announcementError;
   int _selectedIndex = 0;
   Timer? _trackRefreshTimer;
   final ScrollController _scrollController = ScrollController();
@@ -35,6 +39,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _refreshComplaints();
+    _refreshAnnouncements();
     _trackRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (_selectedIndex == 2 && !_isLoading) {
         unawaited(_refreshComplaints());
@@ -61,6 +66,21 @@ class _HomeScreenState extends State<HomeScreen> {
       if (mounted) setState(() => _loadError = error.toString());
     } finally {
       if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _refreshAnnouncements() async {
+    setState(() {
+      _isLoadingAnnouncements = true;
+      _announcementError = null;
+    });
+    try {
+      final announcements = await AnnouncementsApi.getAnnouncements();
+      if (mounted) setState(() => _announcements = announcements);
+    } catch (error) {
+      if (mounted) setState(() => _announcementError = error.toString());
+    } finally {
+      if (mounted) setState(() => _isLoadingAnnouncements = false);
     }
   }
 
@@ -281,6 +301,13 @@ class _HomeScreenState extends State<HomeScreen> {
                       onReport: _openComplaintForm,
                     ),
                     const SizedBox(height: 18),
+                    _AnnouncementsSection(
+                      announcements: _announcements,
+                      isLoading: _isLoadingAnnouncements,
+                      error: _announcementError,
+                      onRetry: _refreshAnnouncements,
+                    ),
+                    const SizedBox(height: 18),
                     LayoutBuilder(
                       builder: (context, statConstraints) {
                         final columns = statConstraints.maxWidth >= 700 ? 4 : 2;
@@ -464,6 +491,157 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+}
+
+class _AnnouncementsSection extends StatelessWidget {
+  const _AnnouncementsSection({
+    required this.announcements,
+    required this.isLoading,
+    required this.error,
+    required this.onRetry,
+  });
+
+  final List<Map<String, dynamic>> announcements;
+  final bool isLoading;
+  final String? error;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _SectionHeading(
+          eyebrow: 'COMMUNITY NOTICEBOARD',
+          title: 'Announcements',
+          subtitle: 'Latest updates and emergency alerts from officials.',
+        ),
+        const SizedBox(height: 12),
+        if (isLoading)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(24),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+          )
+        else if (error != null)
+          _LoadError(message: error!, onRetry: onRetry)
+        else if (announcements.isEmpty)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(20),
+              child: Text('No announcements posted yet.'),
+            ),
+          )
+        else
+          for (final announcement in announcements)
+            _AnnouncementCard(announcement: announcement),
+      ],
+    );
+  }
+}
+
+class _AnnouncementCard extends StatelessWidget {
+  const _AnnouncementCard({required this.announcement});
+
+  final Map<String, dynamic> announcement;
+
+  @override
+  Widget build(BuildContext context) {
+    final emergency =
+        announcement['is_emergency'] == true ||
+        announcement['is_emergency'] == 1 ||
+        announcement['is_emergency'].toString() == '1';
+    final title = _announcementText(announcement, 'title', 'Announcement');
+    final content = _announcementText(
+      announcement,
+      'content',
+      'No details provided.',
+    );
+    final date = _announcementText(announcement, 'created_at');
+    final color = emergency ? const Color(0xFFC74343) : const Color(0xFF176B4D);
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      clipBehavior: Clip.antiAlias,
+      child: Container(
+        decoration: BoxDecoration(
+          border: Border(left: BorderSide(color: color, width: 5)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    title,
+                    style: GoogleFonts.poppins(
+                      color: const Color(0xFF173B2E),
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (emergency)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFDE7E7),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: const Text(
+                        'EMERGENCY ALERT',
+                        style: TextStyle(
+                          color: Color(0xFFC74343),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 7),
+              Text(
+                content,
+                style: GoogleFonts.poppins(
+                  color: const Color(0xFF566B61),
+                  fontSize: 13,
+                ),
+              ),
+              if (date.isNotEmpty) ...[
+                const SizedBox(height: 9),
+                Text(
+                  date,
+                  style: GoogleFonts.poppins(
+                    color: const Color(0xFF7B8D84),
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String _announcementText(
+  Map<String, dynamic> announcement,
+  String key, [
+  String fallback = '',
+]) {
+  final value = announcement[key];
+  return value == null || value.toString().trim().isEmpty
+      ? fallback
+      : value.toString().trim();
 }
 
 class _HeaderNavButton extends StatelessWidget {

@@ -12,6 +12,7 @@ const PORT = Number(process.env.PORT) || 3000;
 // Routes
 const complaintRoutes = require('./routes/complaintRoutes');
 const authRoutes = require('./routes/authRoutes');
+const announcementRoutes = require('./routes/announcementRoutes');
 
 // Middleware
 const verifyToken = require('./middleware/authMiddleware');
@@ -42,6 +43,7 @@ app.get('/api/auth-test', verifyToken, (req, res) => {
 
 // Complaint API routes
 app.use('/api/complaints', complaintRoutes);
+app.use('/api/announcements', announcementRoutes);
 
 // Authentication API routes
 app.use('/api/auth', authRoutes);
