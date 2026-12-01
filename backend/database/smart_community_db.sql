@@ -27,6 +27,21 @@ CREATE TABLE IF NOT EXISTS complaints (
         FOREIGN KEY (user_id) REFERENCES users(id)
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS announcements (
+    id INT NOT NULL AUTO_INCREMENT,
+    title VARCHAR(150) NOT NULL,
+    content TEXT NOT NULL,
+    is_emergency BOOLEAN NOT NULL DEFAULT FALSE,
+    created_by INT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    KEY idx_announcements_created_at (created_at),
+    CONSTRAINT fk_announcements_user
+        FOREIGN KEY (created_by) REFERENCES users(id)
+        ON DELETE SET NULL
+) ENGINE=InnoDB;
+
 -- Add user_id to an existing complaints table if missing.
 SET @has_user_id = (
     SELECT COUNT(*)
