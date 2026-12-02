@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../services/api_config.dart';
+import '../services/announcements_api.dart';
 import '../services/auth_api.dart';
 import '../services/complaints_api.dart';
+import 'admin_dashboard_screen.dart';
 import 'complaint_form_screen.dart';
 import 'login_screen.dart';
 
@@ -18,10 +22,15 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   List<Map<String, dynamic>> _complaints = [];
+  List<Map<String, dynamic>> _announcements = [];
   bool _isLoading = true;
+  bool _isLoadingAnnouncements = true;
   String? _loadError;
+  String? _announcementError;
   int _selectedIndex = 0;
+  Timer? _trackRefreshTimer;
   final ScrollController _scrollController = ScrollController();
+  final _announcementsSectionKey = GlobalKey();
   final _reportsSectionKey = GlobalKey();
   final _tipsSectionKey = GlobalKey();
 
@@ -31,10 +40,17 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _refreshComplaints();
+    _refreshAnnouncements();
+    _trackRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (_selectedIndex == 2 && !_isLoading) {
+        unawaited(_refreshComplaints());
+      }
+    });
   }
 
   @override
   void dispose() {
+    _trackRefreshTimer?.cancel();
     _scrollController.dispose();
     super.dispose();
   }
@@ -54,6 +70,21 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _refreshAnnouncements() async {
+    setState(() {
+      _isLoadingAnnouncements = true;
+      _announcementError = null;
+    });
+    try {
+      final announcements = await AnnouncementsApi.getAnnouncements();
+      if (mounted) setState(() => _announcements = announcements);
+    } catch (error) {
+      if (mounted) setState(() => _announcementError = error.toString());
+    } finally {
+      if (mounted) setState(() => _isLoadingAnnouncements = false);
+    }
+  }
+
   Future<void> _openComplaintForm() async {
     final result = await Navigator.push<Object?>(
       context,
@@ -68,7 +99,26 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _openAdminDashboard() async {
+    if (!_isAdmin) return;
+    setState(() => _selectedIndex = 3);
+    await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => AdminDashboardScreen(user: widget.user),
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _selectedIndex = 0);
+    await _refreshComplaints();
+  }
+
   Future<void> _selectNavigation(int index) async {
+    if (index == 3) {
+      await _openAdminDashboard();
+      return;
+    }
+
     if (index == 1) {
       setState(() => _selectedIndex = index);
       await _openComplaintForm();
@@ -80,7 +130,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() => _selectedIndex = index);
     if (index == 2) {
+      await _refreshComplaints();
       await _scrollTo(_reportsSectionKey);
+    } else if (index == 4) {
+      await _refreshAnnouncements();
+      await _scrollTo(_announcementsSectionKey);
     } else {
       await _scrollController.animateTo(
         0,
@@ -150,6 +204,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final resolvedCount = _complaints
         .where((complaint) => complaint['status'] == 'Resolved')
         .length;
+    final showWideNavigation =
+        MediaQuery.sizeOf(context).width >= (_isAdmin ? 1200 : 900);
 
     return Scaffold(
       appBar: AppBar(
@@ -179,7 +235,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
-          if (MediaQuery.sizeOf(context).width >= 900) ...[
+          if (showWideNavigation) ...[
             _HeaderNavButton(
               label: 'Home',
               selected: _selectedIndex == 0,
@@ -195,20 +251,39 @@ class _HomeScreenState extends State<HomeScreen> {
               selected: _selectedIndex == 2,
               onPressed: () => _selectNavigation(2),
             ),
+            _HeaderNavButton(
+              label: 'Announcements',
+              selected: _selectedIndex == 4,
+              onPressed: () => _selectNavigation(4),
+            ),
+            if (_isAdmin)
+              _HeaderNavButton(
+                label: 'Admin Dashboard',
+                selected: _selectedIndex == 3,
+                onPressed: _openAdminDashboard,
+              ),
           ] else
             PopupMenuButton<int>(
               tooltip: 'Navigation',
               icon: const Icon(Icons.menu_rounded),
               onSelected: _selectNavigation,
-              itemBuilder: (context) => const [
+              itemBuilder: (context) => [
                 PopupMenuItem(value: 0, child: Text('Home')),
                 PopupMenuItem(value: 1, child: Text('Report a Problem')),
                 PopupMenuItem(value: 2, child: Text('Track Reports')),
+                PopupMenuItem(value: 4, child: Text('Announcements')),
+                if (_isAdmin)
+                  const PopupMenuItem(value: 3, child: Text('Admin Dashboard')),
               ],
             ),
           IconButton(
-            tooltip: 'Refresh reports',
-            onPressed: _isLoading ? null : _refreshComplaints,
+            tooltip: 'Refresh dashboard',
+            onPressed: _isLoading && _isLoadingAnnouncements
+                ? null
+                : () async {
+                    await _refreshComplaints();
+                    await _refreshAnnouncements();
+                  },
             icon: const Icon(Icons.refresh),
           ),
           IconButton(
@@ -219,7 +294,10 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: _refreshComplaints,
+        onRefresh: () async {
+          await _refreshComplaints();
+          await _refreshAnnouncements();
+        },
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1120),
@@ -239,6 +317,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     _HomeHero(
                       firstName: firstName,
                       onReport: _openComplaintForm,
+                    ),
+                    const SizedBox(height: 18),
+                    _AnnouncementsSection(
+                      key: _announcementsSectionKey,
+                      announcements: _announcements,
+                      isLoading: _isLoadingAnnouncements,
+                      error: _announcementError,
+                      onRetry: _refreshAnnouncements,
                     ),
                     const SizedBox(height: 18),
                     LayoutBuilder(
@@ -424,6 +510,202 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+}
+
+class _AnnouncementsSection extends StatelessWidget {
+  const _AnnouncementsSection({
+    super.key,
+    required this.announcements,
+    required this.isLoading,
+    required this.error,
+    required this.onRetry,
+  });
+
+  final List<Map<String, dynamic>> announcements;
+  final bool isLoading;
+  final String? error;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final sortedAnnouncements = [...announcements]
+      ..sort((first, second) {
+        final emergencyOrder = (_isEmergency(second) ? 1 : 0).compareTo(
+          _isEmergency(first) ? 1 : 0,
+        );
+        if (emergencyOrder != 0) return emergencyOrder;
+        return _announcementDateTime(second)
+            .compareTo(_announcementDateTime(first));
+      });
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _SectionHeading(
+          eyebrow: 'COMMUNITY NOTICEBOARD',
+          title: 'Announcements',
+          subtitle: 'Latest updates and emergency alerts from officials.',
+        ),
+        const SizedBox(height: 12),
+        if (isLoading)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(24),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+          )
+        else if (error != null)
+          _LoadError(message: error!, onRetry: onRetry)
+        else if (announcements.isEmpty)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(20),
+              child: Text('No announcements yet.'),
+            ),
+          )
+        else
+          for (final announcement in sortedAnnouncements)
+            _AnnouncementCard(announcement: announcement),
+      ],
+    );
+  }
+}
+
+class _AnnouncementCard extends StatelessWidget {
+  const _AnnouncementCard({required this.announcement});
+
+  final Map<String, dynamic> announcement;
+
+  @override
+  Widget build(BuildContext context) {
+    final emergency = _isEmergency(announcement);
+    final title = _announcementText(announcement, 'title', 'Announcement');
+    final content = _announcementText(
+      announcement,
+      'content',
+      'No details provided.',
+    );
+    final date = _formattedAnnouncementDate(announcement);
+    final color = emergency ? const Color(0xFFC74343) : const Color(0xFF176B4D);
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      clipBehavior: Clip.antiAlias,
+      child: Container(
+        decoration: BoxDecoration(
+          border: Border(left: BorderSide(color: color, width: 5)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (emergency) ...[
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.warning_rounded,
+                      color: Color(0xFFC74343),
+                      size: 20,
+                    ),
+                    const SizedBox(width: 7),
+                    Text(
+                      'EMERGENCY ALERT',
+                      style: GoogleFonts.poppins(
+                        color: const Color(0xFFC74343),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+              ],
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    title,
+                    style: GoogleFonts.poppins(
+                      color: const Color(0xFF173B2E),
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 7),
+              Text(
+                content,
+                style: GoogleFonts.poppins(
+                  color: const Color(0xFF566B61),
+                  fontSize: 13,
+                ),
+              ),
+              if (date.isNotEmpty) ...[
+                const SizedBox(height: 9),
+                Text(
+                  date,
+                  style: GoogleFonts.poppins(
+                    color: const Color(0xFF7B8D84),
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String _announcementText(
+  Map<String, dynamic> announcement,
+  String key, [
+  String fallback = '',
+]) {
+  final value = announcement[key];
+  return value == null || value.toString().trim().isEmpty
+      ? fallback
+      : value.toString().trim();
+}
+
+bool _isEmergency(Map<String, dynamic> announcement) {
+  final value = announcement['is_emergency'];
+  return value == true || value == 1 || value?.toString() == '1';
+}
+
+DateTime _announcementDateTime(Map<String, dynamic> announcement) {
+  return DateTime.tryParse(_announcementText(announcement, 'created_at')) ??
+      DateTime.fromMillisecondsSinceEpoch(0);
+}
+
+String _formattedAnnouncementDate(Map<String, dynamic> announcement) {
+  final date = _announcementDateTime(announcement);
+  if (date.millisecondsSinceEpoch == 0) return '';
+  final localDate = date.toLocal();
+  final month = const [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ][localDate.month - 1];
+  final hour = localDate.hour % 12 == 0 ? 12 : localDate.hour % 12;
+  final minute = localDate.minute.toString().padLeft(2, '0');
+  final period = localDate.hour < 12 ? 'AM' : 'PM';
+  return '$month ${localDate.day}, ${localDate.year} · $hour:$minute $period';
 }
 
 class _HeaderNavButton extends StatelessWidget {
@@ -840,6 +1122,9 @@ class _ComplaintCard extends StatelessWidget {
     final description = complaint['description'] is String
         ? complaint['description'] as String
         : '';
+    final adminRemark = complaint['admin_remark'] is String
+        ? (complaint['admin_remark'] as String).trim()
+        : '';
     final status = complaint['status'] is String
         ? complaint['status'] as String
         : 'Pending';
@@ -879,6 +1164,16 @@ class _ComplaintCard extends StatelessWidget {
             if (description.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(description),
+            ],
+            if (adminRemark.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Admin update: $adminRemark',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: const Color(0xFF176B4D),
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
             ],
             if (createdText.isNotEmpty) ...[
               const SizedBox(height: 8),
