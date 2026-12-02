@@ -50,36 +50,12 @@ function getComplaints() {
     });
 }
 
-// Retrieve complaints submitted by one resident
-function getUserComplaints(userId) {
-    return new Promise((resolve, reject) => {
-        db.query(
-            'CALL sp_get_user_complaints(?)',
-            [userId],
-            (err, results) => {
-                if (err) {
-                    return reject(err);
-                }
-
-                const complaints = findProcedureRows(results, 'id');
-                if (!complaints) {
-                    return reject(
-                        new Error('The get user complaints procedure returned no result set.')
-                    );
-                }
-
-                resolve(complaints);
-            }
-        );
-    });
-}
-
 // Update complaint status using a MySQL stored procedure
-function updateComplaintStatus(id, status, remark) {
+function updateComplaintStatus(id, status) {
     return new Promise((resolve, reject) => {
         db.query(
-            'CALL sp_update_complaint_status(?, ?, ?)',
-            [id, status, remark],
+            'CALL sp_update_complaint_status(?, ?)',
+            [id, status],
             (err, results) => {
                 if (err) {
                     return reject(err);
@@ -103,6 +79,5 @@ function updateComplaintStatus(id, status, remark) {
 module.exports = {
     createComplaint,
     getComplaints,
-    getUserComplaints,
     updateComplaintStatus
 };
