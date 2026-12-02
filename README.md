@@ -109,11 +109,10 @@ GitHub is used for source-code management, task tracking, code reviews, and team
 #### Import the database scripts with phpMyAdmin
 
 1. In phpMyAdmin, open **Import** from the server or select the `smart_community_db` database first.
-2. Import `backend/database/smart_community_db.sql`. It creates the database if it does not exist, then creates the `users` and `complaints` tables and applies the complaint-table migrations, including `admin_remark`. It does not delete or replace an existing database or its tables.
+2. Import `backend/database/smart_community_db.sql`. It creates the database if it does not exist, then creates the `users` and `complaints` tables and applies the complaint-table migration. It does not delete or replace an existing database or its tables.
 3. Import each stored procedure file from `backend/database/stored_procedures/`:
    - `sp_create_complaint.sql`
    - `sp_get_complaints.sql`
-   - `sp_get_user_complaints.sql`
    - `sp_update_complaint_status.sql`
    - `sp_register_user.sql`
    - `sp_get_user_by_email.sql`
@@ -149,22 +148,19 @@ Set a Postman environment variable `base_url` to `http://localhost:3000`. If the
 
    Expect `200 OK`. Copy `token` from the response into the Postman environment variable `user_token`. The token expires after one hour.
 
-   To provision an administrator, an authorized database operator can promote a dedicated account, for example with `UPDATE users SET role = 'admin' WHERE email = 'admin@example.test';`. Confirm the intended account before running this statement, then log in again to receive a token with the admin role. Public registration intentionally cannot assign admin privileges.
-
 3. **Submit a complaint** — `POST {{base_url}}/api/complaints`. Select Authorization → Bearer Token and enter `{{user_token}}`. Select Body → form-data and add text fields `title`, `category`, `location`, and `description`; optionally add `photo` as a File. Use a JPEG, PNG, GIF, or WebP image up to 5 MB. Do not manually set `Content-Type`; Postman must generate the multipart boundary. Expect `201 Created` with `complaintId`, `referenceNumber`, and `photoUrl`.
 
-4. **List complaints** — `GET {{base_url}}/api/complaints`, Authorization → Bearer Token `{{user_token}}`. Residents receive only their own complaints; admin accounts receive all complaints. The response includes `id`, `title`, `category`, `location`, `description`, `photo_url`, `status`, `admin_remark`, and other stored fields. `GET {{base_url}}/api/complaints/admin` is restricted to admins and returns all complaints.
+4. **List complaints** — `GET {{base_url}}/api/complaints`, Authorization → Bearer Token `{{user_token}}`. Expect `200 OK` with a JSON array containing `id`, `title`, `category`, `location`, `description`, `photo_url`, `status`, and other stored fields.
 
 5. **Update a complaint status** — after an administrator has promoted a dedicated account, log in with that account to obtain a fresh admin JWT. Send `PATCH {{base_url}}/api/complaints/{{complaint_id}}/status`, Authorization → Bearer Token with that JWT, Body → raw → JSON:
 
    ```json
    {
-     "status": "Ongoing",
-     "remark": "Repair crew assigned; work is scheduled for tomorrow."
+     "status": "Ongoing"
    }
    ```
 
-   `status` must be `Pending`, `Ongoing`, or `Resolved`. `remark` is optional and limited to 500 characters; the latest admin remark is visible with the complaint. The route requires a JWT whose database user has role `admin`; registration creates ordinary users. Promote a dedicated test account through an approved database-administration process before testing this endpoint. Expect `200 OK` on success, `401` for an invalid/expired token, or `403` for a non-admin account.
+   `status` must be `Pending`, `Ongoing`, or `Resolved`. The route requires a JWT whose database user has role `admin`; registration creates ordinary users. Promote a dedicated test account through an approved database-administration process before testing this endpoint. Expect `200 OK` on success, `401` for an invalid/expired token, or `403` for a non-admin account.
 
 ### Submit a complaint
 
@@ -179,6 +175,4 @@ The response includes the existing `complaintId` field, the equivalent `referenc
 ### List complaints
 
 - Method and URL: `GET http://localhost:3000/api/complaints`
-- Send a bearer token. Residents receive only their own complaints; admins receive all complaints.
-- The response remains an array and includes `user_id`, `photo_url`, `status`, and `admin_remark` for each record.
-- Admin dashboard list: `GET http://localhost:3000/api/complaints/admin` (admin role required).
+- The response remains an array and includes `user_id` and `photo_url` for each record.

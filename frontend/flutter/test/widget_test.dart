@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:smart_community_service_system/main.dart';
-import 'package:smart_community_service_system/screens/admin_dashboard_screen.dart';
 import 'package:smart_community_service_system/screens/complaint_form_screen.dart';
 
 void main() {
@@ -50,19 +49,6 @@ void main() {
     expect(find.text('Home'), findsOneWidget);
     expect(find.text('Report a Problem'), findsOneWidget);
     expect(find.text('Track Reports'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('blocks a resident from the admin dashboard', (
-    WidgetTester tester,
-  ) async {
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: AdminDashboardScreen(user: {'role': 'user'}),
-      ),
-    );
-
-    expect(find.textContaining('Access denied'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

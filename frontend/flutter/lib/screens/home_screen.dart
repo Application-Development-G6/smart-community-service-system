@@ -1,12 +1,9 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../services/api_config.dart';
 import '../services/auth_api.dart';
 import '../services/complaints_api.dart';
-import 'admin_dashboard_screen.dart';
 import 'complaint_form_screen.dart';
 import 'login_screen.dart';
 
@@ -24,7 +21,6 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isLoading = true;
   String? _loadError;
   int _selectedIndex = 0;
-  Timer? _trackRefreshTimer;
   final ScrollController _scrollController = ScrollController();
   final _reportsSectionKey = GlobalKey();
   final _tipsSectionKey = GlobalKey();
@@ -35,16 +31,10 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _refreshComplaints();
-    _trackRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (_selectedIndex == 2 && !_isLoading) {
-        unawaited(_refreshComplaints());
-      }
-    });
   }
 
   @override
   void dispose() {
-    _trackRefreshTimer?.cancel();
     _scrollController.dispose();
     super.dispose();
   }
@@ -78,26 +68,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _openAdminDashboard() async {
-    if (!_isAdmin) return;
-    setState(() => _selectedIndex = 3);
-    await Navigator.push<bool>(
-      context,
-      MaterialPageRoute(
-        builder: (context) => AdminDashboardScreen(user: widget.user),
-      ),
-    );
-    if (!mounted) return;
-    setState(() => _selectedIndex = 0);
-    await _refreshComplaints();
-  }
-
   Future<void> _selectNavigation(int index) async {
-    if (index == 3) {
-      await _openAdminDashboard();
-      return;
-    }
-
     if (index == 1) {
       setState(() => _selectedIndex = index);
       await _openComplaintForm();
@@ -109,7 +80,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() => _selectedIndex = index);
     if (index == 2) {
-      await _refreshComplaints();
       await _scrollTo(_reportsSectionKey);
     } else {
       await _scrollController.animateTo(
@@ -180,8 +150,6 @@ class _HomeScreenState extends State<HomeScreen> {
     final resolvedCount = _complaints
         .where((complaint) => complaint['status'] == 'Resolved')
         .length;
-    final showWideNavigation =
-        MediaQuery.sizeOf(context).width >= (_isAdmin ? 1200 : 900);
 
     return Scaffold(
       appBar: AppBar(
@@ -211,7 +179,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
-          if (showWideNavigation) ...[
+          if (MediaQuery.sizeOf(context).width >= 900) ...[
             _HeaderNavButton(
               label: 'Home',
               selected: _selectedIndex == 0,
@@ -227,23 +195,15 @@ class _HomeScreenState extends State<HomeScreen> {
               selected: _selectedIndex == 2,
               onPressed: () => _selectNavigation(2),
             ),
-            if (_isAdmin)
-              _HeaderNavButton(
-                label: 'Admin Dashboard',
-                selected: _selectedIndex == 3,
-                onPressed: _openAdminDashboard,
-              ),
           ] else
             PopupMenuButton<int>(
               tooltip: 'Navigation',
               icon: const Icon(Icons.menu_rounded),
               onSelected: _selectNavigation,
-              itemBuilder: (context) => [
+              itemBuilder: (context) => const [
                 PopupMenuItem(value: 0, child: Text('Home')),
                 PopupMenuItem(value: 1, child: Text('Report a Problem')),
                 PopupMenuItem(value: 2, child: Text('Track Reports')),
-                if (_isAdmin)
-                  const PopupMenuItem(value: 3, child: Text('Admin Dashboard')),
               ],
             ),
           IconButton(
@@ -880,9 +840,6 @@ class _ComplaintCard extends StatelessWidget {
     final description = complaint['description'] is String
         ? complaint['description'] as String
         : '';
-    final adminRemark = complaint['admin_remark'] is String
-        ? (complaint['admin_remark'] as String).trim()
-        : '';
     final status = complaint['status'] is String
         ? complaint['status'] as String
         : 'Pending';
@@ -922,16 +879,6 @@ class _ComplaintCard extends StatelessWidget {
             if (description.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(description),
-            ],
-            if (adminRemark.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Admin update: $adminRemark',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: const Color(0xFF176B4D),
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
             ],
             if (createdText.isNotEmpty) ...[
               const SizedBox(height: 8),

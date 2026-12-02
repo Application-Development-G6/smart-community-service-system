@@ -15,22 +15,14 @@ router.post(
     complaintController.createComplaint
 );
 
-// Residents retrieve their own complaints; admins retrieve all complaints.
+// Retrieve all complaints (requires authentication)
 router.get(
     '/',
     verifyToken,
     complaintController.getComplaints
 );
 
-// Retrieve all complaints for the admin dashboard
-router.get(
-    '/admin',
-    verifyToken,
-    verifyAdmin,
-    complaintController.getAdminComplaints
-);
-
-// Update a complaint's status (requires an admin account)
+// Update a complaint's status (requires authentication)
 router.patch(
     '/:id/status',
     verifyToken,
