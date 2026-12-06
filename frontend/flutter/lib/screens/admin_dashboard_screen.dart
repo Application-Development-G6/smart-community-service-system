@@ -716,7 +716,20 @@ class AdminComplaintDetailsScreen extends StatefulWidget {
 
 class _AdminComplaintDetailsScreenState
     extends State<AdminComplaintDetailsScreen> {
+  static const _suggestedCategories = [
+    'General/Uncategorized',
+    'Roads and sidewalks',
+    'Waste management',
+    'Water and drainage',
+    'Street lighting',
+    'Public safety',
+    'Other',
+  ];
+  static const _suggestedPriorities = ['Low', 'Medium', 'High', 'Critical'];
+
   late String _selectedStatus;
+  late String _suggestedCategory;
+  late String _suggestedPriority;
   late final TextEditingController _remarkController;
   bool _isSaving = false;
 
@@ -724,6 +737,22 @@ class _AdminComplaintDetailsScreenState
   void initState() {
     super.initState();
     _selectedStatus = _complaintText(widget.complaint, 'status', 'Pending');
+    final category = _complaintText(
+      widget.complaint,
+      'suggested_category',
+      'General/Uncategorized',
+    );
+    _suggestedCategory = _suggestedCategories.contains(category)
+        ? category
+        : 'General/Uncategorized';
+    final priority = _complaintText(
+      widget.complaint,
+      'suggested_priority',
+      'Low',
+    );
+    _suggestedPriority = _suggestedPriorities.contains(priority)
+        ? priority
+        : 'Low';
     _remarkController = TextEditingController(
       text: _complaintText(widget.complaint, 'admin_remark'),
     );
@@ -754,6 +783,30 @@ class _AdminComplaintDetailsScreenState
       Navigator.pop(context, true);
     } catch (error) {
       _showMessage('Unable to update this complaint: $error');
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  Future<void> _saveSuggestions() async {
+    final rawId = widget.complaint['id'];
+    final complaintId = rawId is num ? rawId.toInt() : int.tryParse('$rawId');
+    if (complaintId == null || complaintId <= 0) {
+      _showMessage('This complaint has an invalid ID and cannot be updated.');
+      return;
+    }
+
+    setState(() => _isSaving = true);
+    try {
+      await ComplaintsApi.updateSuggestions(
+        complaintId: complaintId,
+        category: _suggestedCategory,
+        priority: _suggestedPriority,
+      );
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (error) {
+      _showMessage('Unable to update AI suggestions: $error');
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
@@ -801,6 +854,22 @@ class _AdminComplaintDetailsScreenState
                       _DetailLine(
                         label: 'Category',
                         value: _complaintText(complaint, 'category', '—'),
+                      ),
+                      _DetailLine(
+                        label: 'AI suggested category',
+                        value: _complaintText(
+                          complaint,
+                          'suggested_category',
+                          'General/Uncategorized',
+                        ),
+                      ),
+                      _DetailLine(
+                        label: 'AI suggested priority',
+                        value: _complaintText(
+                          complaint,
+                          'suggested_priority',
+                          'Low',
+                        ),
                       ),
                       _DetailLine(
                         label: 'Location / Purok',
@@ -892,6 +961,55 @@ class _AdminComplaintDetailsScreenState
                                   setState(() => _selectedStatus = value);
                                 }
                               },
+                      ),
+                      const SizedBox(height: 14),
+                      DropdownButtonFormField<String>(
+                        initialValue: _suggestedCategory,
+                        decoration: const InputDecoration(
+                          labelText: 'Override suggested category',
+                        ),
+                        items: _suggestedCategories.map((category) {
+                          return DropdownMenuItem(
+                            value: category,
+                            child: Text(category),
+                          );
+                        }).toList(),
+                        onChanged: _isSaving
+                            ? null
+                            : (value) {
+                                if (value != null) {
+                                  setState(() => _suggestedCategory = value);
+                                }
+                              },
+                      ),
+                      const SizedBox(height: 14),
+                      DropdownButtonFormField<String>(
+                        initialValue: _suggestedPriority,
+                        decoration: const InputDecoration(
+                          labelText: 'Override suggested priority',
+                        ),
+                        items: _suggestedPriorities.map((priority) {
+                          return DropdownMenuItem(
+                            value: priority,
+                            child: Text(priority),
+                          );
+                        }).toList(),
+                        onChanged: _isSaving
+                            ? null
+                            : (value) {
+                                if (value != null) {
+                                  setState(() => _suggestedPriority = value);
+                                }
+                              },
+                      ),
+                      const SizedBox(height: 10),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: OutlinedButton.icon(
+                          onPressed: _isSaving ? null : _saveSuggestions,
+                          icon: const Icon(Icons.auto_fix_high_outlined),
+                          label: const Text('Save AI tag override'),
+                        ),
                       ),
                       const SizedBox(height: 14),
                       TextField(
@@ -1015,10 +1133,21 @@ class _AdminComplaintCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final status = _complaintText(complaint, 'status', 'Pending');
+    final priority = _complaintText(complaint, 'suggested_priority', 'Low');
+    final suggestedCategory = _complaintText(
+      complaint,
+      'suggested_category',
+      'General/Uncategorized',
+    );
     final statusColor = switch (status) {
       'Resolved' => const Color(0xFF32805A),
       'Ongoing' => const Color(0xFF3B73B9),
       _ => const Color(0xFFB87916),
+    };
+    final priorityColor = switch (priority) {
+      'Critical' || 'High' => const Color(0xFFB3261E),
+      'Medium' => const Color(0xFFB87916),
+      _ => const Color(0xFF32805A),
     };
 
     return Card(
@@ -1033,12 +1162,28 @@ class _AdminComplaintCard extends StatelessWidget {
         ),
         subtitle: Padding(
           padding: const EdgeInsets.only(top: 5),
-          child: Text(
-            '#${_complaintText(complaint, 'id', '—')}  ·  '
-            '${_complaintText(complaint, 'category', 'Uncategorized')}  ·  '
-            '${_complaintText(complaint, 'location', 'Location not provided')}',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '#${_complaintText(complaint, 'id', '—')}  ·  '
+                '${_complaintText(complaint, 'location', 'Location not provided')}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  _SuggestionChip(
+                    label: suggestedCategory,
+                    color: const Color(0xFF3B73B9),
+                  ),
+                  _SuggestionChip(label: priority, color: priorityColor),
+                ],
+              ),
+            ],
           ),
         ),
         trailing: Wrap(
@@ -1059,6 +1204,30 @@ class _AdminComplaintCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _SuggestionChip extends StatelessWidget {
+  const _SuggestionChip({required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Chip(
+      label: Text(label),
+      labelStyle: TextStyle(
+        color: color,
+        fontWeight: FontWeight.w600,
+        fontSize: 11,
+      ),
+      backgroundColor: color.withValues(alpha: 0.1),
+      side: BorderSide.none,
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: EdgeInsets.zero,
     );
   }
 }

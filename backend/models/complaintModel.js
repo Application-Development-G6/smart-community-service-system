@@ -2,18 +2,35 @@ const db = require('../db');
 const { findProcedureRow, findProcedureRows } = require('./procedureResults');
 
 // Save a complaint using a MySQL stored procedure
-function createComplaint(title, category, description, location, userId, photoUrl) {
+function createComplaint(
+    title,
+    category,
+    description,
+    location,
+    userId,
+    photoUrl,
+    suggestedCategory,
+    suggestedPriority
+) {
     return new Promise((resolve, reject) => {
         db.query(
-            'CALL sp_create_complaint(?, ?, ?, ?, ?, ?)',
-            [title, category, description, location, userId, photoUrl],
+            'CALL sp_create_complaint(?, ?, ?, ?, ?, ?, ?, ?)',
+            [
+                title,
+                category,
+                description,
+                location,
+                userId,
+                photoUrl,
+                suggestedCategory,
+                suggestedPriority
+            ],
             (err, results) => {
                 if (err) {
                     return reject(err);
                 }
 
                 const complaint = findProcedureRow(results, 'complaintId');
-
                 if (!complaint) {
                     return reject(
                         new Error('The create complaint procedure returned no reference number.')
@@ -37,7 +54,6 @@ function getComplaints() {
                 }
 
                 const complaints = findProcedureRows(results, 'id');
-
                 if (!complaints) {
                     return reject(
                         new Error('The get complaints procedure returned no result set.')
@@ -87,10 +103,33 @@ function updateComplaintStatus(id, status, remark) {
 
                 const result = findProcedureRow(results, 'found');
                 const found = result ? Number(result.found) : NaN;
-
                 if (found !== 0 && found !== 1) {
                     return reject(
                         new Error('Could not read the complaint update result.')
+                    );
+                }
+
+                resolve(found);
+            }
+        );
+    });
+}
+
+function updateComplaintSuggestions(id, category, priority) {
+    return new Promise((resolve, reject) => {
+        db.query(
+            'CALL sp_update_complaint_suggestions(?, ?, ?)',
+            [id, category, priority],
+            (err, results) => {
+                if (err) {
+                    return reject(err);
+                }
+
+                const result = findProcedureRow(results, 'found');
+                const found = result ? Number(result.found) : NaN;
+                if (found !== 0 && found !== 1) {
+                    return reject(
+                        new Error('Could not read the complaint suggestion update result.')
                     );
                 }
 
@@ -104,5 +143,6 @@ module.exports = {
     createComplaint,
     getComplaints,
     getUserComplaints,
-    updateComplaintStatus
+    updateComplaintStatus,
+    updateComplaintSuggestions
 };
