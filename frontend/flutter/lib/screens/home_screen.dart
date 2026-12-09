@@ -7,9 +7,11 @@ import '../services/api_config.dart';
 import '../services/announcements_api.dart';
 import '../services/auth_api.dart';
 import '../services/complaints_api.dart';
+import '../services/notifications_api.dart';
 import 'admin_dashboard_screen.dart';
 import 'complaint_form_screen.dart';
 import 'login_screen.dart';
+import 'notifications_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.user});
@@ -23,8 +25,11 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   List<Map<String, dynamic>> _complaints = [];
   List<Map<String, dynamic>> _announcements = [];
+  final Map<int, GlobalKey> _complaintKeys = {};
   bool _isLoading = true;
   bool _isLoadingAnnouncements = true;
+  bool _isRefreshingNotifications = false;
+  int _unreadNotificationCount = 0;
   String? _loadError;
   String? _announcementError;
   int _selectedIndex = 0;
@@ -40,7 +45,9 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _refreshComplaints();
     _refreshAnnouncements();
+    if (!_isAdmin) unawaited(_refreshUnreadNotifications());
     _trackRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!_isAdmin) unawaited(_refreshUnreadNotifications());
       if (_selectedIndex == 2 && !_isLoading) {
         unawaited(_refreshComplaints());
       }
@@ -61,12 +68,64 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     try {
       final complaints = await ComplaintsApi.getComplaints();
-      if (mounted) setState(() => _complaints = complaints);
+      if (!mounted) return;
+      final complaintIds = complaints
+          .map(_complaintId)
+          .whereType<int>()
+          .toSet();
+      _complaintKeys.removeWhere((id, _) => !complaintIds.contains(id));
+      setState(() => _complaints = complaints);
     } catch (error) {
       if (mounted) setState(() => _loadError = error.toString());
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  Future<void> _refreshUnreadNotifications() async {
+    if (_isAdmin || _isRefreshingNotifications) return;
+    _isRefreshingNotifications = true;
+    try {
+      final notifications = await NotificationsApi.getUnreadNotifications();
+      if (mounted) {
+        setState(() => _unreadNotificationCount = notifications.length);
+      }
+    } catch (error) {
+      debugPrint('Unable to refresh unread notifications: $error');
+    } finally {
+      _isRefreshingNotifications = false;
+    }
+  }
+
+  Future<void> _openNotifications() async {
+    final complaintId = await Navigator.push<int>(
+      context,
+      MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+    );
+    if (!mounted) return;
+    await _refreshUnreadNotifications();
+    if (complaintId == null || !mounted) return;
+
+    setState(() => _selectedIndex = 2);
+    await _refreshComplaints();
+    if (!mounted) return;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+
+    final complaintKey = _complaintKeys[complaintId];
+    if (complaintKey != null && complaintKey.currentContext != null) {
+      await _scrollTo(complaintKey);
+    } else {
+      await _scrollTo(_reportsSectionKey);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('The linked report could not be found.')),
+      );
+    }
+  }
+
+  GlobalKey _complaintKeyFor(int complaintId) {
+    return _complaintKeys.putIfAbsent(complaintId, () => GlobalKey());
   }
 
   Future<void> _refreshAnnouncements() async {
@@ -265,6 +324,20 @@ class _HomeScreenState extends State<HomeScreen> {
                 if (_isAdmin)
                   const PopupMenuItem(value: 3, child: Text('Admin Dashboard')),
               ],
+            ),
+          if (!_isAdmin)
+            IconButton(
+              tooltip: 'Notifications',
+              onPressed: _openNotifications,
+              icon: Badge(
+                isLabelVisible: _unreadNotificationCount > 0,
+                label: Text(
+                  _unreadNotificationCount > 99
+                      ? '99+'
+                      : '$_unreadNotificationCount',
+                ),
+                child: const Icon(Icons.notifications_none_rounded),
+              ),
             ),
           IconButton(
             tooltip: 'Refresh reports',
@@ -476,6 +549,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     else
                       for (final complaint in _complaints)
                         _ComplaintCard(
+                          key: _complaintId(complaint) == null
+                              ? null
+                              : _complaintKeyFor(_complaintId(complaint)!),
                           complaint: complaint,
                           isAdmin: _isAdmin,
                           onStatusChanged: _updateStatus,
@@ -1035,6 +1111,7 @@ class _LoadError extends StatelessWidget {
 
 class _ComplaintCard extends StatelessWidget {
   const _ComplaintCard({
+    super.key,
     required this.complaint,
     required this.isAdmin,
     required this.onStatusChanged,
@@ -1159,6 +1236,11 @@ class _ComplaintCard extends StatelessWidget {
       ),
     );
   }
+}
+
+int? _complaintId(Map<String, dynamic> complaint) {
+  final value = complaint['id'];
+  return value is num ? value.toInt() : int.tryParse('$value');
 }
 
 class _StatusBadge extends StatelessWidget {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../services/complaints_api.dart';
 
 const _complaintCategories = [
+  'General/Uncategorized',
   'Roads and sidewalks',
   'Waste management',
   'Water and drainage',
@@ -32,13 +34,76 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
   Uint8List? _imageBytes;
   String? _imageName;
   bool _isSubmitting = false;
+  bool _isAnalyzing = false;
+  Map<String, dynamic>? _aiSuggestion;
+  String? _suggestionError;
+  Timer? _suggestionDebounce;
+  int _suggestionRequestVersion = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _titleController.addListener(_scheduleAiSuggestion);
+    _descriptionController.addListener(_scheduleAiSuggestion);
+  }
 
   @override
   void dispose() {
+    _suggestionDebounce?.cancel();
+    _titleController.removeListener(_scheduleAiSuggestion);
+    _descriptionController.removeListener(_scheduleAiSuggestion);
     _titleController.dispose();
     _locationController.dispose();
     _descriptionController.dispose();
     super.dispose();
+  }
+
+  void _scheduleAiSuggestion() {
+    _suggestionDebounce?.cancel();
+    final requestVersion = ++_suggestionRequestVersion;
+    final title = _titleController.text.trim();
+    final description = _descriptionController.text.trim();
+    if (description.isEmpty) {
+      setState(() {
+        _isAnalyzing = false;
+        _aiSuggestion = null;
+        _suggestionError = null;
+      });
+      return;
+    }
+
+    setState(() {
+      _isAnalyzing = true;
+      _aiSuggestion = null;
+      _suggestionError = null;
+    });
+    _suggestionDebounce = Timer(const Duration(milliseconds: 700), () {
+      _loadAiSuggestion(title, description, requestVersion);
+    });
+  }
+
+  Future<void> _loadAiSuggestion(
+    String title,
+    String description,
+    int requestVersion,
+  ) async {
+    try {
+      final suggestion = await ComplaintsApi.suggestCategory(
+        title: title,
+        description: description,
+      );
+      if (!mounted || requestVersion != _suggestionRequestVersion) return;
+      setState(() {
+        _aiSuggestion = suggestion;
+        _isAnalyzing = false;
+      });
+    } catch (error) {
+      if (!mounted || requestVersion != _suggestionRequestVersion) return;
+      setState(() {
+        _suggestionError = error.toString();
+        _isAnalyzing = false;
+      });
+    }
   }
 
   Future<void> _chooseImage() async {
@@ -72,6 +137,8 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
 
+    _suggestionDebounce?.cancel();
+    _suggestionRequestVersion++;
     setState(() => _isSubmitting = true);
     try {
       await ComplaintsApi.createComplaint(
@@ -256,6 +323,12 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
                 ),
                 validator: _requiredValidator,
               ),
+              if (_isAnalyzing ||
+                  _aiSuggestion != null ||
+                  _suggestionError != null) ...[
+                const SizedBox(height: 12),
+                _buildAiSuggestion(context),
+              ],
               const SizedBox(height: 16),
               _fieldLabel(context, 'Photo evidence (optional)'),
               OutlinedButton.icon(
@@ -339,7 +412,7 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
                         )
                       : const Icon(Icons.arrow_forward_rounded, size: 18),
                   label: Text(
-                    _isSubmitting ? 'Submitting...' : 'Submit report',
+                    _isSubmitting ? 'AI is analyzing...' : 'Submit report',
                   ),
                   style: FilledButton.styleFrom(
                     backgroundColor: const Color(0xFF176B4D),
@@ -396,6 +469,99 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
             counterText: '',
           ),
           validator: _requiredValidator,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAiSuggestion(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF0F7F2),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFDCE8E0)),
+      ),
+      child: _isAnalyzing
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'AI is analyzing your report...',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: const Color(0xFF176B4D),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const LinearProgressIndicator(),
+              ],
+            )
+          : _suggestionError != null
+          ? Text(
+              'AI suggestion is unavailable right now. You can still choose a category.',
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: const Color(0xFF718078)),
+            )
+          : _buildSuggestionResult(context),
+    );
+  }
+
+  Widget _buildSuggestionResult(BuildContext context) {
+    final suggestion = _aiSuggestion!;
+    final category = suggestion['suggested_category'] as String;
+    final priority = suggestion['suggested_priority'] as String;
+    final priorityColor = switch (priority) {
+      'High' || 'Critical' => const Color(0xFFB3261E),
+      'Medium' => const Color(0xFFB87916),
+      _ => const Color(0xFF32805A),
+    };
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'AI suggestion',
+          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+            color: const Color(0xFF173B2E),
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Chip(
+              avatar: const Icon(Icons.category_outlined, size: 16),
+              label: Text(category),
+              visualDensity: VisualDensity.compact,
+            ),
+            Chip(
+              avatar: Icon(Icons.flag_outlined, size: 16, color: priorityColor),
+              label: Text('$priority priority'),
+              labelStyle: TextStyle(
+                color: priorityColor,
+                fontWeight: FontWeight.w600,
+              ),
+              visualDensity: VisualDensity.compact,
+            ),
+            TextButton.icon(
+              onPressed: _isSubmitting || _category == category
+                  ? null
+                  : () => setState(() => _category = category),
+              icon: Icon(
+                _category == category
+                    ? Icons.check_circle_outline
+                    : Icons.check,
+                size: 18,
+              ),
+              label: Text(
+                _category == category ? 'Category selected' : 'Use category',
+              ),
+            ),
+          ],
         ),
       ],
     );

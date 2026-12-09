@@ -18,6 +18,8 @@ BEGIN
         photo_url,
         status,
         admin_remark,
+        suggested_category,
+        suggested_priority,
         created_at
     FROM complaints
     WHERE user_id = p_user_id
