@@ -1,6 +1,7 @@
 
 const complaintModel = require('../models/complaintModel');
 const fs = require('fs');
+const { categorizeComplaint } = require('../services/aiCategorizationService');
 
 function removeUploadedPhoto(file) {
     if (!file) {
@@ -44,6 +45,7 @@ async function createComplaint(req, res) {
         const photoUrl = req.file
             ? `/uploads/${req.file.filename}`
             : null;
+        const suggestions = await categorizeComplaint(title.trim(), description.trim());
 
         const result = await complaintModel.createComplaint(
             title.trim(),
@@ -51,7 +53,9 @@ async function createComplaint(req, res) {
             description.trim(),
             location.trim(),
             userId,
-            photoUrl
+            photoUrl,
+            suggestions.suggested_category,
+            suggestions.suggested_priority
         );
 
         if (!result || result.complaintId == null) {
@@ -63,7 +67,8 @@ async function createComplaint(req, res) {
             message: 'Complaint submitted successfully!',
             complaintId: result.complaintId,
             referenceNumber: result.complaintId,
-            photoUrl
+            photoUrl,
+            ...suggestions
         });
 
     } catch (err) {
@@ -73,6 +78,82 @@ async function createComplaint(req, res) {
         return res.status(500).json({
             success: false,
             message: 'Failed to save complaint.'
+        });
+    }
+}
+
+async function suggestComplaintCategories(req, res) {
+    const { title = '', description } = req.body || {};
+    if (
+        typeof title !== 'string' ||
+        title.length > 150 ||
+        typeof description !== 'string' ||
+        !description.trim()
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: 'Provide a description and a title no longer than 150 characters.'
+        });
+    }
+
+    try {
+        const suggestions = await categorizeComplaint(title.trim(), description.trim());
+        return res.json(suggestions);
+    } catch (err) {
+        console.error('Suggest complaint category error:', err.message);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to suggest complaint tags.'
+        });
+    }
+}
+
+async function updateComplaintSuggestions(req, res) {
+    const id = Number(req.params.id);
+    const { suggested_category: category, suggested_priority: priority } = req.body || {};
+    const allowedCategories = [
+        'General/Uncategorized',
+        'Roads and sidewalks',
+        'Waste management',
+        'Water and drainage',
+        'Street lighting',
+        'Public safety',
+        'Other'
+    ];
+    const allowedPriorities = ['Low', 'Medium', 'High', 'Critical'];
+
+    if (!Number.isSafeInteger(id) || id <= 0) {
+        return res.status(400).json({
+            success: false,
+            message: 'Invalid complaint ID.'
+        });
+    }
+
+    if (!allowedCategories.includes(category) || !allowedPriorities.includes(priority)) {
+        return res.status(400).json({
+            success: false,
+            message: 'Choose a supported suggested category and priority.'
+        });
+    }
+
+    try {
+        const found = await complaintModel.updateComplaintSuggestions(id, category, priority);
+        if (found === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'Complaint not found.'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: 'Complaint suggestions updated successfully.'
+        });
+    } catch (err) {
+        console.error('Update complaint suggestions error:', err.message);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to update complaint suggestions.'
         });
     }
 }
@@ -185,7 +266,9 @@ async function updateComplaintStatus(req, res) {
 
 module.exports = {
     createComplaint,
+    suggestComplaintCategories,
     getComplaints,
     getAdminComplaints,
-    updateComplaintStatus
+    updateComplaintStatus,
+    updateComplaintSuggestions
 };

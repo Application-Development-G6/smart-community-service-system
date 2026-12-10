@@ -1,13 +1,25 @@
 import 'package:flutter/material.dart';
 
+import '../widgets/community_navigation.dart';
+
 import '../services/api_config.dart';
 import '../services/announcements_api.dart';
 import '../services/complaints_api.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
-  const AdminDashboardScreen({super.key, required this.user});
+  const AdminDashboardScreen({
+    super.key,
+    required this.user,
+    this.embedded = false,
+    this.onRefreshChanged,
+    this.onDestinationSelected,
+  });
 
   final Map<String, dynamic> user;
+  final bool embedded;
+  final void Function(Object owner, Future<void> Function()? refresh)?
+  onRefreshChanged;
+  final ValueChanged<CommunityDestination>? onDestinationSelected;
 
   @override
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
@@ -26,16 +38,35 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   String? _announcementError;
   String _selectedStatus = _allStatuses;
   String _selectedCategory = _allCategories;
+  final Object _refreshOwner = Object();
+  late final Future<void> Function() _refreshDashboardHandler =
+      _refreshDashboard;
 
   bool get _isAdmin => widget.user['role'] == 'admin';
 
   @override
   void initState() {
     super.initState();
+    widget.onRefreshChanged?.call(_refreshOwner, _refreshDashboardHandler);
     if (_isAdmin) {
       _refreshComplaints();
       _refreshAnnouncements();
     }
+  }
+
+  @override
+  void didUpdateWidget(covariant AdminDashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.onRefreshChanged != widget.onRefreshChanged) {
+      oldWidget.onRefreshChanged?.call(_refreshOwner, null);
+      widget.onRefreshChanged?.call(_refreshOwner, _refreshDashboardHandler);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.onRefreshChanged?.call(_refreshOwner, null);
+    super.dispose();
   }
 
   Future<void> _refreshAnnouncements() async {
@@ -80,6 +111,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
   }
 
+  Future<void> _refreshDashboard() async {
+    await _refreshComplaints();
+    await _refreshAnnouncements();
+  }
+
   List<String> get _categories => [
     _allCategories,
     ..._complaints
@@ -102,13 +138,25 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       }).toList();
 
   Future<void> _openComplaint(Map<String, dynamic> complaint) async {
-    final updated = await Navigator.push<bool>(
+    final result = await Navigator.push<Object?>(
       context,
       MaterialPageRoute(
         builder: (context) => AdminComplaintDetailsScreen(complaint: complaint),
       ),
     );
-    if (updated == true) {
+    if (result is CommunityDestination) {
+      if (result != CommunityDestination.admin) {
+        if (!mounted) return;
+        final onDestinationSelected = widget.onDestinationSelected;
+        if (onDestinationSelected != null) {
+          onDestinationSelected(result);
+        } else {
+          Navigator.pop(context, result);
+        }
+      }
+      return;
+    }
+    if (result == true) {
       await _refreshComplaints();
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -213,17 +261,27 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   @override
   Widget build(BuildContext context) {
     if (!_isAdmin) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Admin Dashboard')),
-        body: const Center(
-          child: Padding(
-            padding: EdgeInsets.all(24),
-            child: Text(
-              'Access denied. Admin privileges are required to view this page.',
-              textAlign: TextAlign.center,
-            ),
+      const body = Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'Access denied. Admin privileges are required to view this page.',
+            textAlign: TextAlign.center,
           ),
         ),
+      );
+      if (widget.embedded) return body;
+      return Scaffold(
+        appBar: CommunityAppBar(
+          title: const Text('Admin Dashboard'),
+          selectedDestination: null,
+          onDestinationSelected: (destination) {
+            if (destination != CommunityDestination.admin) {
+              Navigator.pop(context, destination);
+            }
+          },
+        ),
+        body: body,
       );
     }
 
@@ -237,100 +295,101 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         .where((complaint) => _complaintText(complaint, 'status') == 'Resolved')
         .length;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Admin Dashboard'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh dashboard',
-            onPressed: _isLoading && _isLoadingAnnouncements
-                ? null
-                : () async {
-                    await _refreshComplaints();
-                    await _refreshAnnouncements();
-                  },
-            icon: const Icon(Icons.refresh),
-          ),
-        ],
-      ),
-      body: RefreshIndicator(
-        onRefresh: () async {
-          await _refreshComplaints();
-          await _refreshAnnouncements();
-        },
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1120),
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.all(20),
-              children: [
-                Text(
-                  'COMPLAINT MANAGEMENT',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: const Color(0xFF21835F),
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.4,
-                  ),
+    final appBar = CommunityAppBar(
+      title: const Text('Admin Dashboard'),
+      selectedDestination: CommunityDestination.admin,
+      isAdmin: true,
+      onDestinationSelected: (destination) {
+        if (destination != CommunityDestination.admin) {
+          Navigator.pop(context, destination);
+        }
+      },
+      actions: [
+        IconButton(
+          tooltip: 'Refresh dashboard',
+          onPressed: _isLoading && _isLoadingAnnouncements
+              ? null
+              : _refreshDashboard,
+          icon: const Icon(Icons.refresh),
+        ),
+      ],
+    );
+    final body = RefreshIndicator(
+      onRefresh: _refreshDashboard,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1120),
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(20),
+            children: [
+              Text(
+                'COMPLAINT MANAGEMENT',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: const Color(0xFF00D878),
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.4,
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  'Resident reports',
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    color: const Color(0xFF173B2E),
-                    fontWeight: FontWeight.w700,
-                  ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Resident reports',
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                  color: const Color(0xFFE6F3EA),
+                  fontWeight: FontWeight.w700,
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  'Review submitted concerns, update their status, and leave an admin note.',
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: const Color(0xFF718078)),
-                ),
-                const SizedBox(height: 18),
-                _DashboardSummary(
-                  total: _complaints.length,
-                  pending: pendingCount,
-                  ongoing: ongoingCount,
-                  resolved: resolvedCount,
-                ),
-                const SizedBox(height: 16),
-                _buildAnnouncementsSection(context),
-                const SizedBox(height: 16),
-                _buildFilters(context),
-                const SizedBox(height: 12),
-                if (_isLoading && _complaints.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.all(40),
-                    child: Center(child: CircularProgressIndicator()),
-                  )
-                else if (_loadError != null)
-                  _DashboardError(
-                    message: _loadError!,
-                    onRetry: _refreshComplaints,
-                  )
-                else if (_filteredComplaints.isEmpty)
-                  const Card(
-                    child: Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text(
-                        'No complaints match these filters.',
-                        textAlign: TextAlign.center,
-                      ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Review submitted concerns, update their status, and leave an admin note.',
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: const Color(0xFFA7B8AC)),
+              ),
+              const SizedBox(height: 18),
+              _DashboardSummary(
+                total: _complaints.length,
+                pending: pendingCount,
+                ongoing: ongoingCount,
+                resolved: resolvedCount,
+              ),
+              const SizedBox(height: 16),
+              _buildAnnouncementsSection(context),
+              const SizedBox(height: 16),
+              _buildFilters(context),
+              const SizedBox(height: 12),
+              if (_isLoading && _complaints.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(40),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (_loadError != null)
+                _DashboardError(
+                  message: _loadError!,
+                  onRetry: _refreshComplaints,
+                )
+              else if (_filteredComplaints.isEmpty)
+                const Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text(
+                      'No complaints match these filters.',
+                      textAlign: TextAlign.center,
                     ),
-                  )
-                else
-                  for (final complaint in _filteredComplaints)
-                    _AdminComplaintCard(
-                      complaint: complaint,
-                      onTap: () => _openComplaint(complaint),
-                    ),
-              ],
-            ),
+                  ),
+                )
+              else
+                for (final complaint in _filteredComplaints)
+                  _AdminComplaintCard(
+                    complaint: complaint,
+                    onTap: () => _openComplaint(complaint),
+                  ),
+            ],
           ),
         ),
       ),
     );
+    if (widget.embedded) return body;
+    return Scaffold(appBar: appBar, body: body);
   }
 
   Widget _buildAnnouncementsSection(BuildContext context) {
@@ -349,7 +408,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       Text(
                         'ANNOUNCEMENTS',
                         style: TextStyle(
-                          color: Color(0xFF21835F),
+                          color: Color(0xFF00D878),
                           fontSize: 11,
                           fontWeight: FontWeight.w800,
                           letterSpacing: 1.2,
@@ -359,7 +418,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       Text(
                         'Community updates & emergency alerts',
                         style: TextStyle(
-                          color: Color(0xFF173B2E),
+                          color: Color(0xFFE6F3EA),
                           fontSize: 17,
                           fontWeight: FontWeight.w700,
                         ),
@@ -372,7 +431,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   icon: const Icon(Icons.add),
                   label: const Text('New post'),
                   style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF176B4D),
+                    backgroundColor: const Color(0xFF00B861),
                   ),
                 ),
               ],
@@ -490,11 +549,11 @@ class _AdminAnnouncementCard extends StatelessWidget {
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         leading: CircleAvatar(
           backgroundColor: emergency
-              ? const Color(0xFFFDE7E7)
-              : const Color(0xFFE5F2E9),
+              ? const Color(0xFF35191A)
+              : const Color(0xFF102218),
           foregroundColor: emergency
               ? const Color(0xFFC74343)
-              : const Color(0xFF176B4D),
+              : const Color(0xFF00D878),
           child: Icon(
             emergency ? Icons.emergency_share_rounded : Icons.campaign_outlined,
           ),
@@ -517,7 +576,7 @@ class _AdminAnnouncementCard extends StatelessWidget {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                backgroundColor: Color(0xFFFDE7E7),
+                backgroundColor: Color(0xFF35191A),
                 side: BorderSide.none,
                 visualDensity: VisualDensity.compact,
               ),
@@ -696,7 +755,7 @@ class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
             _isSaving ? 'Saving...' : (isEdit ? 'Update' : 'Publish'),
           ),
           style: FilledButton.styleFrom(
-            backgroundColor: const Color(0xFF176B4D),
+            backgroundColor: const Color(0xFF00B861),
           ),
         ),
       ],
@@ -716,7 +775,20 @@ class AdminComplaintDetailsScreen extends StatefulWidget {
 
 class _AdminComplaintDetailsScreenState
     extends State<AdminComplaintDetailsScreen> {
+  static const _suggestedCategories = [
+    'General/Uncategorized',
+    'Roads and sidewalks',
+    'Waste management',
+    'Water and drainage',
+    'Street lighting',
+    'Public safety',
+    'Other',
+  ];
+  static const _suggestedPriorities = ['Low', 'Medium', 'High', 'Critical'];
+
   late String _selectedStatus;
+  late String _suggestedCategory;
+  late String _suggestedPriority;
   late final TextEditingController _remarkController;
   bool _isSaving = false;
 
@@ -724,6 +796,22 @@ class _AdminComplaintDetailsScreenState
   void initState() {
     super.initState();
     _selectedStatus = _complaintText(widget.complaint, 'status', 'Pending');
+    final category = _complaintText(
+      widget.complaint,
+      'suggested_category',
+      'General/Uncategorized',
+    );
+    _suggestedCategory = _suggestedCategories.contains(category)
+        ? category
+        : 'General/Uncategorized';
+    final priority = _complaintText(
+      widget.complaint,
+      'suggested_priority',
+      'Low',
+    );
+    _suggestedPriority = _suggestedPriorities.contains(priority)
+        ? priority
+        : 'Low';
     _remarkController = TextEditingController(
       text: _complaintText(widget.complaint, 'admin_remark'),
     );
@@ -759,6 +847,30 @@ class _AdminComplaintDetailsScreenState
     }
   }
 
+  Future<void> _saveSuggestions() async {
+    final rawId = widget.complaint['id'];
+    final complaintId = rawId is num ? rawId.toInt() : int.tryParse('$rawId');
+    if (complaintId == null || complaintId <= 0) {
+      _showMessage('This complaint has an invalid ID and cannot be updated.');
+      return;
+    }
+
+    setState(() => _isSaving = true);
+    try {
+      await ComplaintsApi.updateSuggestions(
+        complaintId: complaintId,
+        category: _suggestedCategory,
+        priority: _suggestedPriority,
+      );
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (error) {
+      _showMessage('Unable to update AI suggestions: $error');
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
   void _showMessage(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -773,7 +885,17 @@ class _AdminComplaintDetailsScreenState
     final remark = _complaintText(complaint, 'admin_remark');
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Complaint details')),
+      appBar: CommunityAppBar(
+        title: const Text('Complaint details'),
+        selectedDestination: CommunityDestination.admin,
+        isAdmin: true,
+        onDestinationSelected: (destination) {
+          Navigator.pop(
+            context,
+            destination == CommunityDestination.admin ? null : destination,
+          );
+        },
+      ),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 820),
@@ -789,7 +911,7 @@ class _AdminComplaintDetailsScreenState
                       Text(
                         _complaintText(complaint, 'title', 'Complaint'),
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          color: const Color(0xFF173B2E),
+                          color: const Color(0xFFE6F3EA),
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -801,6 +923,22 @@ class _AdminComplaintDetailsScreenState
                       _DetailLine(
                         label: 'Category',
                         value: _complaintText(complaint, 'category', '—'),
+                      ),
+                      _DetailLine(
+                        label: 'AI suggested category',
+                        value: _complaintText(
+                          complaint,
+                          'suggested_category',
+                          'General/Uncategorized',
+                        ),
+                      ),
+                      _DetailLine(
+                        label: 'AI suggested priority',
+                        value: _complaintText(
+                          complaint,
+                          'suggested_priority',
+                          'Low',
+                        ),
                       ),
                       _DetailLine(
                         label: 'Location / Purok',
@@ -871,7 +1009,7 @@ class _AdminComplaintDetailsScreenState
                         'Manage report',
                         style: Theme.of(context).textTheme.titleMedium
                             ?.copyWith(
-                              color: const Color(0xFF173B2E),
+                              color: const Color(0xFFE6F3EA),
                               fontWeight: FontWeight.w700,
                             ),
                       ),
@@ -892,6 +1030,55 @@ class _AdminComplaintDetailsScreenState
                                   setState(() => _selectedStatus = value);
                                 }
                               },
+                      ),
+                      const SizedBox(height: 14),
+                      DropdownButtonFormField<String>(
+                        initialValue: _suggestedCategory,
+                        decoration: const InputDecoration(
+                          labelText: 'Override suggested category',
+                        ),
+                        items: _suggestedCategories.map((category) {
+                          return DropdownMenuItem(
+                            value: category,
+                            child: Text(category),
+                          );
+                        }).toList(),
+                        onChanged: _isSaving
+                            ? null
+                            : (value) {
+                                if (value != null) {
+                                  setState(() => _suggestedCategory = value);
+                                }
+                              },
+                      ),
+                      const SizedBox(height: 14),
+                      DropdownButtonFormField<String>(
+                        initialValue: _suggestedPriority,
+                        decoration: const InputDecoration(
+                          labelText: 'Override suggested priority',
+                        ),
+                        items: _suggestedPriorities.map((priority) {
+                          return DropdownMenuItem(
+                            value: priority,
+                            child: Text(priority),
+                          );
+                        }).toList(),
+                        onChanged: _isSaving
+                            ? null
+                            : (value) {
+                                if (value != null) {
+                                  setState(() => _suggestedPriority = value);
+                                }
+                              },
+                      ),
+                      const SizedBox(height: 10),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: OutlinedButton.icon(
+                          onPressed: _isSaving ? null : _saveSuggestions,
+                          icon: const Icon(Icons.auto_fix_high_outlined),
+                          label: const Text('Save AI tag override'),
+                        ),
                       ),
                       const SizedBox(height: 14),
                       TextField(
@@ -922,7 +1109,7 @@ class _AdminComplaintDetailsScreenState
                               : const Icon(Icons.save_outlined),
                           label: Text(_isSaving ? 'Saving...' : 'Save update'),
                           style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF176B4D),
+                            backgroundColor: const Color(0xFF00B861),
                             foregroundColor: Colors.white,
                           ),
                         ),
@@ -992,7 +1179,7 @@ class _DashboardSummary extends StatelessWidget {
                         Text(
                           label,
                           style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: const Color(0xFF718078)),
+                              ?.copyWith(color: const Color(0xFFA7B8AC)),
                         ),
                       ],
                     ),
@@ -1015,10 +1202,21 @@ class _AdminComplaintCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final status = _complaintText(complaint, 'status', 'Pending');
+    final priority = _complaintText(complaint, 'suggested_priority', 'Low');
+    final suggestedCategory = _complaintText(
+      complaint,
+      'suggested_category',
+      'General/Uncategorized',
+    );
     final statusColor = switch (status) {
       'Resolved' => const Color(0xFF32805A),
       'Ongoing' => const Color(0xFF3B73B9),
       _ => const Color(0xFFB87916),
+    };
+    final priorityColor = switch (priority) {
+      'Critical' || 'High' => const Color(0xFFB3261E),
+      'Medium' => const Color(0xFFB87916),
+      _ => const Color(0xFF32805A),
     };
 
     return Card(
@@ -1033,12 +1231,28 @@ class _AdminComplaintCard extends StatelessWidget {
         ),
         subtitle: Padding(
           padding: const EdgeInsets.only(top: 5),
-          child: Text(
-            '#${_complaintText(complaint, 'id', '—')}  ·  '
-            '${_complaintText(complaint, 'category', 'Uncategorized')}  ·  '
-            '${_complaintText(complaint, 'location', 'Location not provided')}',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '#${_complaintText(complaint, 'id', '—')}  ·  '
+                '${_complaintText(complaint, 'location', 'Location not provided')}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  _SuggestionChip(
+                    label: suggestedCategory,
+                    color: const Color(0xFF3B73B9),
+                  ),
+                  _SuggestionChip(label: priority, color: priorityColor),
+                ],
+              ),
+            ],
           ),
         ),
         trailing: Wrap(
@@ -1063,6 +1277,30 @@ class _AdminComplaintCard extends StatelessWidget {
   }
 }
 
+class _SuggestionChip extends StatelessWidget {
+  const _SuggestionChip({required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Chip(
+      label: Text(label),
+      labelStyle: TextStyle(
+        color: color,
+        fontWeight: FontWeight.w600,
+        fontSize: 11,
+      ),
+      backgroundColor: color.withValues(alpha: 0.1),
+      side: BorderSide.none,
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: EdgeInsets.zero,
+    );
+  }
+}
+
 class _DetailLine extends StatelessWidget {
   const _DetailLine({required this.label, required this.value});
 
@@ -1081,14 +1319,14 @@ class _DetailLine extends StatelessWidget {
             child: Text(
               label,
               style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: const Color(0xFF718078)),
+                  ?.copyWith(color: const Color(0xFFA7B8AC)),
             ),
           ),
           Expanded(
             child: Text(
               value,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: const Color(0xFF173B2E),
+                color: const Color(0xFFE6F3EA),
                 fontWeight: FontWeight.w500,
               ),
             ),
