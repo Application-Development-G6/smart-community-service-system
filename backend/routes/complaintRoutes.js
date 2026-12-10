@@ -15,6 +15,13 @@ router.post(
     complaintController.createComplaint
 );
 
+// Suggest complaint tags without saving a complaint
+router.post(
+    '/suggestions',
+    verifyToken,
+    complaintController.suggestComplaintCategories
+);
+
 // Residents retrieve their own complaints; admins retrieve all complaints.
 router.get(
     '/',
@@ -36,6 +43,14 @@ router.patch(
     verifyToken,
     verifyAdmin,
     complaintController.updateComplaintStatus
+);
+
+// Override AI-suggested tags (admin only)
+router.patch(
+    '/:id/suggestions',
+    verifyToken,
+    verifyAdmin,
+    complaintController.updateComplaintSuggestions
 );
 
 module.exports = router;

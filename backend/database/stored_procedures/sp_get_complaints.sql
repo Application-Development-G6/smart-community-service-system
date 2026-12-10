@@ -16,6 +16,8 @@ BEGIN
         photo_url,
         status,
         admin_remark,
+        suggested_category,
+        suggested_priority,
         created_at
     FROM complaints
     ORDER BY created_at DESC, id DESC;

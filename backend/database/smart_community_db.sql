@@ -21,10 +21,29 @@ CREATE TABLE IF NOT EXISTS complaints (
     photo_url VARCHAR(255) NULL,
     status ENUM('Pending', 'Ongoing', 'Resolved') NOT NULL DEFAULT 'Pending',
     admin_remark VARCHAR(500) NULL,
+    suggested_category VARCHAR(50) NOT NULL DEFAULT 'General/Uncategorized',
+    suggested_priority VARCHAR(20) NOT NULL DEFAULT 'Low',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
     CONSTRAINT fk_complaints_user
         FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id INT NOT NULL AUTO_INCREMENT,
+    user_id INT NOT NULL,
+    complaint_id INT NOT NULL,
+    message VARCHAR(255) NOT NULL,
+    is_read BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    KEY idx_notifications_user_unread_created (user_id, is_read, created_at),
+    CONSTRAINT fk_notifications_user
+        FOREIGN KEY (user_id) REFERENCES users(id)
+        ON DELETE CASCADE,
+    CONSTRAINT fk_notifications_complaint
+        FOREIGN KEY (complaint_id) REFERENCES complaints(id)
+        ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS announcements (
@@ -92,6 +111,43 @@ SET @has_admin_remark = (
 SET @sql = IF(
     @has_admin_remark = 0,
     'ALTER TABLE complaints ADD COLUMN admin_remark VARCHAR(500) NULL AFTER status',
+    'SELECT 1'
+);
+
+PREPARE complaint_migration FROM @sql;
+EXECUTE complaint_migration;
+DEALLOCATE PREPARE complaint_migration;
+
+-- Add AI suggestion columns if missing.
+SET @has_suggested_category = (
+    SELECT COUNT(*)
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'complaints'
+      AND COLUMN_NAME = 'suggested_category'
+);
+
+SET @sql = IF(
+    @has_suggested_category = 0,
+    'ALTER TABLE complaints ADD COLUMN suggested_category VARCHAR(50) NOT NULL DEFAULT ''General/Uncategorized''',
+    'SELECT 1'
+);
+
+PREPARE complaint_migration FROM @sql;
+EXECUTE complaint_migration;
+DEALLOCATE PREPARE complaint_migration;
+
+SET @has_suggested_priority = (
+    SELECT COUNT(*)
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'complaints'
+      AND COLUMN_NAME = 'suggested_priority'
+);
+
+SET @sql = IF(
+    @has_suggested_priority = 0,
+    'ALTER TABLE complaints ADD COLUMN suggested_priority VARCHAR(20) NOT NULL DEFAULT ''Low''',
     'SELECT 1'
 );
 

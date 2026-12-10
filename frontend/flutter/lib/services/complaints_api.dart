@@ -93,6 +93,32 @@ class ComplaintsApi {
     return body;
   }
 
+  static Future<Map<String, dynamic>> suggestCategory({
+    required String title,
+    required String description,
+  }) async {
+    final response = await _client
+        .post(
+          ApiConfig.endpoint('complaints/suggestions'),
+          headers: {
+            ..._authorizedHeaders(),
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({'title': title, 'description': description}),
+        )
+        .timeout(const Duration(seconds: 20));
+    final body = _decodeResponse(response);
+    _ensureSuccess(response, body, 'Failed to analyze complaint text.');
+    if (body is! Map<String, dynamic> ||
+        body['suggested_category'] is! String ||
+        body['suggested_priority'] is! String) {
+      throw const FormatException(
+        'The API returned invalid complaint suggestions.',
+      );
+    }
+    return body;
+  }
+
   static Future<void> updateStatus({
     required int complaintId,
     required String status,
@@ -110,6 +136,28 @@ class ComplaintsApi {
         .timeout(const Duration(seconds: 15));
     final body = _decodeResponse(response);
     _ensureSuccess(response, body, 'Failed to update complaint status.');
+  }
+
+  static Future<void> updateSuggestions({
+    required int complaintId,
+    required String category,
+    required String priority,
+  }) async {
+    final response = await _client
+        .patch(
+          ApiConfig.endpoint('complaints/$complaintId/suggestions'),
+          headers: {
+            ..._authorizedHeaders(),
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'suggested_category': category,
+            'suggested_priority': priority,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+    final body = _decodeResponse(response);
+    _ensureSuccess(response, body, 'Failed to update AI suggestions.');
   }
 
   static Map<String, String> _authorizedHeaders() => {

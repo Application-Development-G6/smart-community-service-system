@@ -58,9 +58,12 @@ DB_NAME=smart_community_db
 JWT_SECRET=replace_with_a_long_random_value
 PORT=3000
 CORS_ORIGINS=*
+GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=gemini-2.5-flash
 ```
 
 `DB_PASSWORD` may be empty only when the local MySQL account is configured that way. Set `CORS_ORIGINS` to the Flutter web origin(s) when running outside local development.
+The backend sends complaint text to Gemini for category and priority suggestions when `GEMINI_API_KEY` is configured. While a resident types a description, Flutter debounces requests to `POST /api/complaints/suggestions` and shows the suggested category and priority; the resident can apply the category or select another one. Submission analyzes the complaint again and saves its suggestions. Keep the key only in the backend `.env`; never add it to Flutter or commit the real `.env` file. Copy `.env.example` as a starting point. Without a key, or if Gemini fails, deterministic keyword rules still recognize common emergencies and waste reports before using the `General/Uncategorized` / `Low` fallback.
 
 Install backend dependencies once, then start the API:
 
@@ -109,12 +112,15 @@ GitHub is used for source-code management, task tracking, code reviews, and team
 #### Import the database scripts with phpMyAdmin
 
 1. In phpMyAdmin, open **Import** from the server or select the `smart_community_db` database first.
-2. Import `backend/database/smart_community_db.sql`. It creates the database if it does not exist, then creates the `users` and `complaints` tables and applies the complaint-table migrations, including `admin_remark`. It does not delete or replace an existing database or its tables.
+2. Import `backend/database/smart_community_db.sql`. It creates the database if it does not exist, then creates the `users`, `complaints`, and `notifications` tables and applies complaint-table migrations, including `admin_remark`, `suggested_category`, and `suggested_priority`. It does not delete or replace an existing database or its tables.
 3. Import each stored procedure file from `backend/database/stored_procedures/`:
    - `sp_create_complaint.sql`
    - `sp_get_complaints.sql`
    - `sp_get_user_complaints.sql`
    - `sp_update_complaint_status.sql`
+   - `sp_update_complaint_suggestions.sql`
+   - `sp_get_unread_notifications.sql`
+   - `sp_mark_notification_read.sql`
    - `sp_register_user.sql`
    - `sp_get_user_by_email.sql`
 
@@ -151,11 +157,22 @@ Set a Postman environment variable `base_url` to `http://localhost:3000`. If the
 
    To provision an administrator, an authorized database operator can promote a dedicated account, for example with `UPDATE users SET role = 'admin' WHERE email = 'admin@example.test';`. Confirm the intended account before running this statement, then log in again to receive a token with the admin role. Public registration intentionally cannot assign admin privileges.
 
-3. **Submit a complaint** — `POST {{base_url}}/api/complaints`. Select Authorization → Bearer Token and enter `{{user_token}}`. Select Body → form-data and add text fields `title`, `category`, `location`, and `description`; optionally add `photo` as a File. Use a JPEG, PNG, GIF, or WebP image up to 5 MB. Do not manually set `Content-Type`; Postman must generate the multipart boundary. Expect `201 Created` with `complaintId`, `referenceNumber`, and `photoUrl`.
+3. **Preview AI suggestions** — `POST {{base_url}}/api/complaints/suggestions` with the resident bearer token and JSON body:
 
-4. **List complaints** — `GET {{base_url}}/api/complaints`, Authorization → Bearer Token `{{user_token}}`. Residents receive only their own complaints; admin accounts receive all complaints. The response includes `id`, `title`, `category`, `location`, `description`, `photo_url`, `status`, `admin_remark`, and other stored fields. `GET {{base_url}}/api/complaints/admin` is restricted to admins and returns all complaints.
+   ```json
+   {
+     "title": "Roadside fire",
+     "description": "There is a sunog near Purok 2."
+   }
+   ```
 
-5. **Update a complaint status** — after an administrator has promoted a dedicated account, log in with that account to obtain a fresh admin JWT. Send `PATCH {{base_url}}/api/complaints/{{complaint_id}}/status`, Authorization → Bearer Token with that JWT, Body → raw → JSON:
+   Expect JSON fields `suggested_category` and `suggested_priority`. The Flutter form sends this request after the resident pauses typing.
+
+4. **Submit a complaint** — `POST {{base_url}}/api/complaints`. Select Authorization → Bearer Token and enter `{{user_token}}`. Select Body → form-data and add text fields `title`, `category`, `location`, and `description`; optionally add `photo` as a File. Use a JPEG, PNG, GIF, or WebP image up to 5 MB. Do not manually set `Content-Type`; Postman must generate the multipart boundary. Expect `201 Created` with `complaintId`, `referenceNumber`, and `photoUrl`.
+
+5. **List complaints** — `GET {{base_url}}/api/complaints`, Authorization → Bearer Token `{{user_token}}`. Residents receive only their own complaints; admin accounts receive all complaints. The response includes `id`, `title`, `category`, `location`, `description`, `photo_url`, `status`, `admin_remark`, and other stored fields. `GET {{base_url}}/api/complaints/admin` is restricted to admins and returns all complaints.
+
+6. **Update a complaint status** — after an administrator has promoted a dedicated account, log in with that account to obtain a fresh admin JWT. Send `PATCH {{base_url}}/api/complaints/{{complaint_id}}/status`, Authorization → Bearer Token with that JWT, Body → raw → JSON:
 
    ```json
    {
@@ -166,6 +183,12 @@ Set a Postman environment variable `base_url` to `http://localhost:3000`. If the
 
    `status` must be `Pending`, `Ongoing`, or `Resolved`. `remark` is optional and limited to 500 characters; the latest admin remark is visible with the complaint. The route requires a JWT whose database user has role `admin`; registration creates ordinary users. Promote a dedicated test account through an approved database-administration process before testing this endpoint. Expect `200 OK` on success, `401` for an invalid/expired token, or `403` for a non-admin account.
 
+7. **Fetch unread notifications** — `GET {{base_url}}/api/notifications` with a resident bearer token. The response is an array containing each unread notification's `id`, `complaint_id`, `message`, `is_read`, and `created_at`.
+
+8. **Mark a notification as read** — `PATCH {{base_url}}/api/notifications/{{notification_id}}/read` with the same resident bearer token. The endpoint only updates notifications belonging to the authenticated user. The app marks the notification read when tapped, then opens Track Reports at the referenced complaint.
+
+An unread notification is created in the same transaction when an administrator actually changes a complaint's status. Saving the existing status again does not create a duplicate notification. Re-import `sp_update_complaint_status.sql` after applying this feature.
+
 ### Submit a complaint
 
 - Method and URL: `POST http://localhost:3000/api/complaints`
@@ -174,7 +197,9 @@ Set a Postman environment variable `base_url` to `http://localhost:3000`. If the
 - Add an optional field named `photo`, set its type to **File**, and choose a JPEG, PNG, GIF, or WebP image up to 5 MB.
 - Do not manually set the `Content-Type` header. Postman must generate the multipart boundary.
 
-The response includes the existing `complaintId` field, the equivalent `referenceNumber`, and `photoUrl` (`null` when no image was supplied). The uploaded image can be accessed through its returned `/uploads/...` path.
+The response includes the existing `complaintId` field, the equivalent `referenceNumber`, `photoUrl` (`null` when no image was supplied), and the generated `suggested_category` and `suggested_priority`. The uploaded image can be accessed through its returned `/uploads/...` path.
+
+Administrators can override those two suggestions with `PATCH /api/complaints/:id/suggestions`, using an admin bearer token and JSON fields `suggested_category` and `suggested_priority`. The database schema update and stored procedures must be imported before using the new tags.
 
 ### List complaints
 
