@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.example.smart_community_service_system"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

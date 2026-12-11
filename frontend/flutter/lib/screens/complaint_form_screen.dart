@@ -1,11 +1,14 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../services/complaints_api.dart';
+import '../widgets/community_navigation.dart';
 
 const _complaintCategories = [
+  'General/Uncategorized',
   'Roads and sidewalks',
   'Waste management',
   'Water and drainage',
@@ -17,7 +20,14 @@ const _complaintCategories = [
 enum ComplaintFormNavigation { trackReports }
 
 class ComplaintFormScreen extends StatefulWidget {
-  const ComplaintFormScreen({super.key});
+  const ComplaintFormScreen({
+    super.key,
+    this.embedded = false,
+    this.onSubmitted,
+  });
+
+  final bool embedded;
+  final Future<void> Function()? onSubmitted;
 
   @override
   State<ComplaintFormScreen> createState() => _ComplaintFormScreenState();
@@ -32,13 +42,76 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
   Uint8List? _imageBytes;
   String? _imageName;
   bool _isSubmitting = false;
+  bool _isAnalyzing = false;
+  Map<String, dynamic>? _aiSuggestion;
+  String? _suggestionError;
+  Timer? _suggestionDebounce;
+  int _suggestionRequestVersion = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _titleController.addListener(_scheduleAiSuggestion);
+    _descriptionController.addListener(_scheduleAiSuggestion);
+  }
 
   @override
   void dispose() {
+    _suggestionDebounce?.cancel();
+    _titleController.removeListener(_scheduleAiSuggestion);
+    _descriptionController.removeListener(_scheduleAiSuggestion);
     _titleController.dispose();
     _locationController.dispose();
     _descriptionController.dispose();
     super.dispose();
+  }
+
+  void _scheduleAiSuggestion() {
+    _suggestionDebounce?.cancel();
+    final requestVersion = ++_suggestionRequestVersion;
+    final title = _titleController.text.trim();
+    final description = _descriptionController.text.trim();
+    if (description.isEmpty) {
+      setState(() {
+        _isAnalyzing = false;
+        _aiSuggestion = null;
+        _suggestionError = null;
+      });
+      return;
+    }
+
+    setState(() {
+      _isAnalyzing = true;
+      _aiSuggestion = null;
+      _suggestionError = null;
+    });
+    _suggestionDebounce = Timer(const Duration(milliseconds: 700), () {
+      _loadAiSuggestion(title, description, requestVersion);
+    });
+  }
+
+  Future<void> _loadAiSuggestion(
+    String title,
+    String description,
+    int requestVersion,
+  ) async {
+    try {
+      final suggestion = await ComplaintsApi.suggestCategory(
+        title: title,
+        description: description,
+      );
+      if (!mounted || requestVersion != _suggestionRequestVersion) return;
+      setState(() {
+        _aiSuggestion = suggestion;
+        _isAnalyzing = false;
+      });
+    } catch (error) {
+      if (!mounted || requestVersion != _suggestionRequestVersion) return;
+      setState(() {
+        _suggestionError = error.toString();
+        _isAnalyzing = false;
+      });
+    }
   }
 
   Future<void> _chooseImage() async {
@@ -72,6 +145,8 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
 
+    _suggestionDebounce?.cancel();
+    _suggestionRequestVersion++;
     setState(() => _isSubmitting = true);
     try {
       await ComplaintsApi.createComplaint(
@@ -83,7 +158,12 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
         imageName: _imageName,
       );
       if (!mounted) return;
-      Navigator.pop(context, true);
+      final onSubmitted = widget.onSubmitted;
+      if (onSubmitted != null) {
+        await onSubmitted();
+      } else {
+        Navigator.pop(context, true);
+      }
     } on ComplaintsApiException catch (error) {
       _showMessage(error.message);
     } catch (error) {
@@ -102,100 +182,78 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isWide = MediaQuery.sizeOf(context).width >= 900;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Submit a complaint'),
-        actions: [
-          if (isWide) ...[
-            _FormNavButton(
-              label: 'Home',
-              onPressed: () => Navigator.pop(context),
-            ),
-            const _FormNavButton(label: 'Report a Problem', selected: true),
-            _FormNavButton(
-              label: 'Track Reports',
-              onPressed: () =>
-                  Navigator.pop(context, ComplaintFormNavigation.trackReports),
-            ),
-          ] else
-            PopupMenuButton<int>(
-              tooltip: 'Navigation',
-              icon: const Icon(Icons.menu_rounded),
-              onSelected: (index) {
-                if (index == 0) Navigator.pop(context);
-                if (index == 2) {
-                  Navigator.pop(context, ComplaintFormNavigation.trackReports);
-                }
-              },
-              itemBuilder: (context) => const [
-                PopupMenuItem(value: 0, child: Text('Home')),
-                PopupMenuItem(value: 1, child: Text('Report a Problem')),
-                PopupMenuItem(value: 2, child: Text('Track Reports')),
-              ],
-            ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1060),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final isWide = constraints.maxWidth >= 760;
-                final formCard = _buildFormCard(context);
-                final nextStepsCard = const _NextStepsCard();
+    final appBar = CommunityAppBar(
+      title: const Text('Submit a complaint'),
+      selectedDestination: CommunityDestination.report,
+      onDestinationSelected: (destination) {
+        if (destination == CommunityDestination.home) {
+          Navigator.pop(context);
+        } else if (destination == CommunityDestination.trackReports) {
+          Navigator.pop(context, ComplaintFormNavigation.trackReports);
+        }
+      },
+    );
+    final body = SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1060),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isWide = constraints.maxWidth >= 760;
+              final formCard = _buildFormCard(context);
+              final nextStepsCard = const _NextStepsCard();
 
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'RESIDENT SERVICES',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: const Color(0xFF21835F),
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.4,
-                      ),
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'RESIDENT SERVICES',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: const Color(0xFF00D878),
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.4,
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Report a community problem',
-                      style: Theme.of(context).textTheme.headlineSmall
-                          ?.copyWith(
-                            color: const Color(0xFF173B2E),
-                            fontWeight: FontWeight.w700,
-                          ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Report a community problem',
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      color: const Color(0xFFE6F3EA),
+                      fontWeight: FontWeight.w700,
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Provide the details below so the concern can be documented.',
-                      style: Theme.of(context).textTheme.bodySmall
-                          ?.copyWith(color: const Color(0xFF718078)),
-                    ),
-                    const SizedBox(height: 18),
-                    if (isWide)
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(flex: 3, child: formCard),
-                          const SizedBox(width: 16),
-                          Expanded(flex: 2, child: nextStepsCard),
-                        ],
-                      )
-                    else ...[
-                      formCard,
-                      const SizedBox(height: 16),
-                      nextStepsCard,
-                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Provide the details below so the concern can be documented.',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: const Color(0xFFA7B8AC)),
+                  ),
+                  const SizedBox(height: 18),
+                  if (isWide)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(flex: 3, child: formCard),
+                        const SizedBox(width: 16),
+                        Expanded(flex: 2, child: nextStepsCard),
+                      ],
+                    )
+                  else ...[
+                    formCard,
+                    const SizedBox(height: 16),
+                    nextStepsCard,
                   ],
-                );
-              },
-            ),
+                ],
+              );
+            },
           ),
         ),
       ),
     );
+
+    if (widget.embedded) return body;
+    return Scaffold(appBar: appBar, body: body);
   }
 
   Widget _buildFormCard(BuildContext context) {
@@ -256,6 +314,12 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
                 ),
                 validator: _requiredValidator,
               ),
+              if (_isAnalyzing ||
+                  _aiSuggestion != null ||
+                  _suggestionError != null) ...[
+                const SizedBox(height: 12),
+                _buildAiSuggestion(context),
+              ],
               const SizedBox(height: 16),
               _fieldLabel(context, 'Photo evidence (optional)'),
               OutlinedButton.icon(
@@ -272,7 +336,7 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
                     horizontal: 14,
                     vertical: 16,
                   ),
-                  side: const BorderSide(color: Color(0xFFDCE8E0)),
+                  side: const BorderSide(color: Color(0xFF294333)),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
                   ),
@@ -282,7 +346,7 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
               Text(
                 'JPEG, PNG, GIF, or WebP. Maximum file size: 5 MB.',
                 style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: const Color(0xFF718078), fontSize: 11),
+                    ?.copyWith(color: const Color(0xFFA7B8AC), fontSize: 11),
               ),
               if (_imageBytes != null) ...[
                 const SizedBox(height: 12),
@@ -312,7 +376,7 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF0F7F2),
+                  color: const Color(0xFF102218),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(
@@ -320,7 +384,7 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
                   'contact the appropriate emergency service directly. '
                   'This system is not an emergency-response service.',
                   style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: const Color(0xFF557267), height: 1.5),
+                      ?.copyWith(color: const Color(0xFFA7B8AC), height: 1.5),
                 ),
               ),
               const SizedBox(height: 16),
@@ -339,10 +403,10 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
                         )
                       : const Icon(Icons.arrow_forward_rounded, size: 18),
                   label: Text(
-                    _isSubmitting ? 'Submitting...' : 'Submit report',
+                    _isSubmitting ? 'AI is analyzing...' : 'Submit report',
                   ),
                   style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF176B4D),
+                    backgroundColor: const Color(0xFF00B861),
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 18,
@@ -401,13 +465,106 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
     );
   }
 
+  Widget _buildAiSuggestion(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF102218),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF294333)),
+      ),
+      child: _isAnalyzing
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'AI is analyzing your report...',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: const Color(0xFF00D878),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const LinearProgressIndicator(),
+              ],
+            )
+          : _suggestionError != null
+          ? Text(
+              'AI suggestion is unavailable right now. You can still choose a category.',
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: const Color(0xFFA7B8AC)),
+            )
+          : _buildSuggestionResult(context),
+    );
+  }
+
+  Widget _buildSuggestionResult(BuildContext context) {
+    final suggestion = _aiSuggestion!;
+    final category = suggestion['suggested_category'] as String;
+    final priority = suggestion['suggested_priority'] as String;
+    final priorityColor = switch (priority) {
+      'High' || 'Critical' => const Color(0xFFB3261E),
+      'Medium' => const Color(0xFFB87916),
+      _ => const Color(0xFF32805A),
+    };
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'AI suggestion',
+          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+            color: const Color(0xFFE6F3EA),
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Chip(
+              avatar: const Icon(Icons.category_outlined, size: 16),
+              label: Text(category),
+              visualDensity: VisualDensity.compact,
+            ),
+            Chip(
+              avatar: Icon(Icons.flag_outlined, size: 16, color: priorityColor),
+              label: Text('$priority priority'),
+              labelStyle: TextStyle(
+                color: priorityColor,
+                fontWeight: FontWeight.w600,
+              ),
+              visualDensity: VisualDensity.compact,
+            ),
+            TextButton.icon(
+              onPressed: _isSubmitting || _category == category
+                  ? null
+                  : () => setState(() => _category = category),
+              icon: Icon(
+                _category == category
+                    ? Icons.check_circle_outline
+                    : Icons.check,
+                size: 18,
+              ),
+              label: Text(
+                _category == category ? 'Category selected' : 'Use category',
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   Widget _fieldLabel(BuildContext context, String label) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 7),
       child: Text(
         label,
         style: Theme.of(context).textTheme.labelMedium?.copyWith(
-          color: const Color(0xFF173B2E),
+          color: const Color(0xFFE6F3EA),
           fontWeight: FontWeight.w600,
         ),
       ),
@@ -418,40 +575,6 @@ class _ComplaintFormScreenState extends State<ComplaintFormScreen> {
     return value == null || value.trim().isEmpty
         ? 'This field is required'
         : null;
-  }
-}
-
-class _FormNavButton extends StatelessWidget {
-  const _FormNavButton({
-    required this.label,
-    this.selected = false,
-    this.onPressed,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return TextButton(
-      onPressed: onPressed,
-      style: TextButton.styleFrom(
-        foregroundColor: selected
-            ? const Color(0xFF176B4D)
-            : const Color(0xFF607168),
-        backgroundColor: selected
-            ? const Color(0xFFE5F2E9)
-            : Colors.transparent,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ),
-      child: Text(
-        label,
-        style: Theme.of(context).textTheme.labelLarge
-            ?.copyWith(fontWeight: FontWeight.w600),
-      ),
-    );
   }
 }
 
@@ -484,7 +607,7 @@ class _NextStepsCard extends StatelessWidget {
             Text(
               'What happens next?',
               style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                color: const Color(0xFF173B2E),
+                color: const Color(0xFFE6F3EA),
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -492,7 +615,7 @@ class _NextStepsCard extends StatelessWidget {
             Text(
               'A simple overview of the process',
               style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: const Color(0xFF718078)),
+                  ?.copyWith(color: const Color(0xFFA7B8AC)),
             ),
             const SizedBox(height: 14),
             for (var index = 0; index < steps.length; index++) ...[
@@ -502,7 +625,7 @@ class _NextStepsCard extends StatelessWidget {
                 description: steps[index].description,
               ),
               if (index < steps.length - 1)
-                const Divider(height: 1, color: Color(0xFFE3EBE6)),
+                const Divider(height: 1, color: Color(0xFF294333)),
             ],
           ],
         ),
@@ -534,13 +657,13 @@ class _NextStepRow extends StatelessWidget {
             height: 36,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: const Color(0xFFFFF4D9),
+              color: const Color(0xFF29341D),
               borderRadius: BorderRadius.circular(11),
             ),
             child: Text(
               '$number',
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: const Color(0xFF765419),
+                color: const Color(0xFFF0D88B),
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -553,7 +676,7 @@ class _NextStepRow extends StatelessWidget {
                 Text(
                   title,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: const Color(0xFF173B2E),
+                    color: const Color(0xFFE6F3EA),
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -561,7 +684,7 @@ class _NextStepRow extends StatelessWidget {
                 Text(
                   description,
                   style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: const Color(0xFF718078), height: 1.45),
+                      ?.copyWith(color: const Color(0xFFA7B8AC), height: 1.45),
                 ),
               ],
             ),

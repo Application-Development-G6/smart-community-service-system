@@ -1,15 +1,23 @@
 const db = require('../db');
+const { findProcedureRow, findProcedureRows } = require('./procedureResults');
 
 function getAnnouncements() {
     return new Promise((resolve, reject) => {
         db.query(
-            `SELECT id, title, content, is_emergency, created_by,
-                    created_at, updated_at
-             FROM announcements
-             ORDER BY is_emergency DESC, created_at DESC, id DESC`,
-            (err, rows) => {
-                if (err) return reject(err);
-                resolve(rows);
+            'CALL sp_get_announcements()',
+            (err, results) => {
+                if (err) {
+                    return reject(err);
+                }
+
+                const announcements = findProcedureRows(results, 'id');
+                if (!announcements) {
+                    return reject(
+                        new Error('The get announcements procedure returned no result set.')
+                    );
+                }
+
+                resolve(announcements);
             }
         );
     });
@@ -18,13 +26,21 @@ function getAnnouncements() {
 function createAnnouncement(title, content, isEmergency, createdBy) {
     return new Promise((resolve, reject) => {
         db.query(
-            `INSERT INTO announcements
-             (title, content, is_emergency, created_by)
-             VALUES (?, ?, ?, ?)`,
+            'CALL sp_create_announcement(?, ?, ?, ?)',
             [title, content, isEmergency, createdBy],
-            (err, result) => {
-                if (err) return reject(err);
-                resolve(result.insertId);
+            (err, results) => {
+                if (err) {
+                    return reject(err);
+                }
+
+                const announcement = findProcedureRow(results, 'id');
+                if (!announcement) {
+                    return reject(
+                        new Error('The create announcement procedure returned no ID.')
+                    );
+                }
+
+                resolve(announcement.id);
             }
         );
     });
@@ -33,13 +49,22 @@ function createAnnouncement(title, content, isEmergency, createdBy) {
 function updateAnnouncement(id, title, content, isEmergency) {
     return new Promise((resolve, reject) => {
         db.query(
-            `UPDATE announcements
-             SET title = ?, content = ?, is_emergency = ?
-             WHERE id = ?`,
-            [title, content, isEmergency, id],
-            (err, result) => {
-                if (err) return reject(err);
-                resolve(result.affectedRows);
+            'CALL sp_update_announcement(?, ?, ?, ?)',
+            [id, title, content, isEmergency],
+            (err, results) => {
+                if (err) {
+                    return reject(err);
+                }
+
+                const result = findProcedureRow(results, 'affectedRows');
+                const affectedRows = result ? Number(result.affectedRows) : NaN;
+                if (!Number.isSafeInteger(affectedRows) || affectedRows < 0) {
+                    return reject(
+                        new Error('Could not read the announcement update result.')
+                    );
+                }
+
+                resolve(affectedRows);
             }
         );
     });
@@ -48,11 +73,22 @@ function updateAnnouncement(id, title, content, isEmergency) {
 function deleteAnnouncement(id) {
     return new Promise((resolve, reject) => {
         db.query(
-            'DELETE FROM announcements WHERE id = ?',
+            'CALL sp_delete_announcement(?)',
             [id],
-            (err, result) => {
-                if (err) return reject(err);
-                resolve(result.affectedRows);
+            (err, results) => {
+                if (err) {
+                    return reject(err);
+                }
+
+                const result = findProcedureRow(results, 'affectedRows');
+                const affectedRows = result ? Number(result.affectedRows) : NaN;
+                if (!Number.isSafeInteger(affectedRows) || affectedRows < 0) {
+                    return reject(
+                        new Error('Could not read the announcement deletion result.')
+                    );
+                }
+
+                resolve(affectedRows);
             }
         );
     });

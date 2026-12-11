@@ -96,13 +96,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         height: 62,
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
-                          color: const Color(0xFFE7F2EB),
+                          color: const Color(0xFF102218),
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: const Icon(
                           Icons.groups_2_outlined,
                           size: 34,
-                          color: Color(0xFF176B4D),
+                          color: Color(0xFF00D878),
                         ),
                       ),
                       const SizedBox(height: 18),
@@ -112,14 +112,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           fontSize: 25,
                           height: 1.2,
                           fontWeight: FontWeight.bold,
-                          color: const Color(0xFF173B2E),
+                          color: const Color(0xFFE6F3EA),
                         ),
                       ),
                       const SizedBox(height: 6),
                       Text(
                         'Create an account to report local concerns and follow their progress.',
                         style: GoogleFonts.poppins(
-                          color: const Color(0xFF718078),
+                          color: const Color(0xFFA7B8AC),
                           fontSize: 13,
                         ),
                       ),
@@ -190,7 +190,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       FilledButton(
                         onPressed: _isSubmitting ? null : _submit,
                         style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFF176B4D),
+                          backgroundColor: const Color(0xFF00B861),
                           foregroundColor: Colors.white,
                           padding: const EdgeInsets.symmetric(vertical: 16),
                           shape: RoundedRectangleBorder(
@@ -214,7 +214,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         textAlign: TextAlign.center,
                         style: GoogleFonts.poppins(
                           fontSize: 12,
-                          color: const Color(0xFF718078),
+                          color: const Color(0xFFA7B8AC),
                         ),
                       ),
                     ],
