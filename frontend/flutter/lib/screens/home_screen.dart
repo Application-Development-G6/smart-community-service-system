@@ -7,9 +7,12 @@ import '../services/api_config.dart';
 import '../services/announcements_api.dart';
 import '../services/auth_api.dart';
 import '../services/complaints_api.dart';
+import '../services/notifications_api.dart';
 import 'admin_dashboard_screen.dart';
 import 'complaint_form_screen.dart';
 import 'login_screen.dart';
+import 'notifications_screen.dart';
+import '../widgets/community_navigation.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.user});
@@ -23,14 +26,21 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   List<Map<String, dynamic>> _complaints = [];
   List<Map<String, dynamic>> _announcements = [];
+  final Map<int, GlobalKey> _complaintKeys = {};
   bool _isLoading = true;
   bool _isLoadingAnnouncements = true;
+  bool _isRefreshingNotifications = false;
+  bool _showNotifications = false;
+  Object? _adminRefreshOwner;
+  Future<void> Function()? _refreshAdminDashboard;
+  int _unreadNotificationCount = 0;
   String? _loadError;
   String? _announcementError;
   int _selectedIndex = 0;
   Timer? _trackRefreshTimer;
   final ScrollController _scrollController = ScrollController();
-  final _reportsSectionKey = GlobalKey();
+  final ScrollController _trackScrollController = ScrollController();
+  final Map<int, GlobalKey> _trackComplaintKeys = {};
   final _tipsSectionKey = GlobalKey();
 
   bool get _isAdmin => widget.user['role'] == 'admin';
@@ -40,8 +50,10 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _refreshComplaints();
     _refreshAnnouncements();
+    if (!_isAdmin) unawaited(_refreshUnreadNotifications());
     _trackRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (_selectedIndex == 2 && !_isLoading) {
+      if (!_isAdmin) unawaited(_refreshUnreadNotifications());
+      if (_selectedIndex == 2 && !_isLoading && !_showNotifications) {
         unawaited(_refreshComplaints());
       }
     });
@@ -51,6 +63,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _trackRefreshTimer?.cancel();
     _scrollController.dispose();
+    _trackScrollController.dispose();
     super.dispose();
   }
 
@@ -61,12 +74,70 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     try {
       final complaints = await ComplaintsApi.getComplaints();
-      if (mounted) setState(() => _complaints = complaints);
+      if (!mounted) return;
+      final complaintIds = complaints
+          .map(_complaintId)
+          .whereType<int>()
+          .toSet();
+      _complaintKeys.removeWhere((id, _) => !complaintIds.contains(id));
+      _trackComplaintKeys.removeWhere((id, _) => !complaintIds.contains(id));
+      setState(() => _complaints = complaints);
     } catch (error) {
       if (mounted) setState(() => _loadError = error.toString());
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  Future<void> _refreshUnreadNotifications() async {
+    if (_isAdmin || _isRefreshingNotifications) return;
+    _isRefreshingNotifications = true;
+    try {
+      final notifications = await NotificationsApi.getUnreadNotifications();
+      if (mounted) {
+        setState(() => _unreadNotificationCount = notifications.length);
+      }
+    } catch (error) {
+      debugPrint('Unable to refresh unread notifications: $error');
+    } finally {
+      _isRefreshingNotifications = false;
+    }
+  }
+
+  Future<void> _toggleNotifications() async {
+    final closingNotifications = _showNotifications;
+    setState(() => _showNotifications = !_showNotifications);
+    if (closingNotifications) await _refreshUnreadNotifications();
+  }
+
+  Future<void> _openLinkedReport(int complaintId) async {
+    if (!mounted) return;
+    setState(() {
+      _showNotifications = false;
+      _selectedIndex = CommunityDestination.trackReports.index;
+    });
+    await _refreshComplaints();
+    if (!mounted) return;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+
+    final complaintKey = _trackComplaintKeys[complaintId];
+    if (complaintKey != null && complaintKey.currentContext != null) {
+      await _scrollTo(complaintKey);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('The linked report could not be found.')),
+      );
+    }
+    await _refreshUnreadNotifications();
+  }
+
+  GlobalKey _complaintKeyFor(int complaintId) {
+    return _complaintKeys.putIfAbsent(complaintId, () => GlobalKey());
+  }
+
+  GlobalKey _trackComplaintKeyFor(int complaintId) {
+    return _trackComplaintKeys.putIfAbsent(complaintId, () => GlobalKey());
   }
 
   Future<void> _refreshAnnouncements() async {
@@ -84,54 +155,80 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _openComplaintForm() async {
-    final result = await Navigator.push<Object?>(
-      context,
-      MaterialPageRoute(builder: (context) => const ComplaintFormScreen()),
-    );
-    if (result == true) {
-      await _refreshComplaints();
+  void _openComplaintForm() {
+    if (_selectedIndex == CommunityDestination.report.index &&
+        !_showNotifications) {
+      return;
     }
-    if (result == ComplaintFormNavigation.trackReports && mounted) {
-      setState(() => _selectedIndex = 2);
-      await _scrollTo(_reportsSectionKey);
-    }
+    setState(() {
+      _showNotifications = false;
+      _selectedIndex = CommunityDestination.report.index;
+    });
   }
 
-  Future<void> _openAdminDashboard() async {
-    if (!_isAdmin) return;
-    setState(() => _selectedIndex = 3);
-    await Navigator.push<bool>(
-      context,
-      MaterialPageRoute(
-        builder: (context) => AdminDashboardScreen(user: widget.user),
-      ),
-    );
+  Future<void> _handleComplaintSubmitted() async {
     if (!mounted) return;
-    setState(() => _selectedIndex = 0);
+    setState(() {
+      _showNotifications = false;
+      _selectedIndex = CommunityDestination.home.index;
+    });
     await _refreshComplaints();
+  }
+
+  void _registerAdminDashboardRefresh(
+    Object owner,
+    Future<void> Function()? refresh,
+  ) {
+    if (refresh == null) {
+      if (_adminRefreshOwner != owner) return;
+      _adminRefreshOwner = null;
+      _refreshAdminDashboard = null;
+      return;
+    }
+
+    _adminRefreshOwner = owner;
+    _refreshAdminDashboard = refresh;
+  }
+
+  Future<void> _refreshVisiblePage() async {
+    if (_selectedIndex == CommunityDestination.admin.index) {
+      final refreshDashboard = _refreshAdminDashboard;
+      if (refreshDashboard != null) await refreshDashboard();
+      return;
+    }
+    await _refreshComplaints();
+  }
+
+  void _openAdminDashboard() {
+    if (!_isAdmin) return;
+    if (_selectedIndex == CommunityDestination.admin.index) return;
+    setState(() {
+      _showNotifications = false;
+      _selectedIndex = CommunityDestination.admin.index;
+    });
   }
 
   Future<void> _selectNavigation(int index) async {
     if (index == 3) {
-      await _openAdminDashboard();
+      _openAdminDashboard();
       return;
     }
 
     if (index == 1) {
-      setState(() => _selectedIndex = index);
-      await _openComplaintForm();
-      if (mounted && _selectedIndex == 1) {
-        setState(() => _selectedIndex = 0);
-      }
+      _openComplaintForm();
       return;
     }
 
-    setState(() => _selectedIndex = index);
+    setState(() {
+      _showNotifications = false;
+      _selectedIndex = index;
+    });
     if (index == 2) {
       await _refreshComplaints();
-      await _scrollTo(_reportsSectionKey);
+      return;
     } else {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!_scrollController.hasClients) return;
       await _scrollController.animateTo(
         0,
         duration: const Duration(milliseconds: 350),
@@ -187,6 +284,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final compactNavigation =
+        MediaQuery.sizeOf(context).width < (_isAdmin ? 1200 : 900);
     final fullName = widget.user['full_name'];
     final firstName = fullName is String && fullName.trim().isNotEmpty
         ? fullName.trim().split(' ').first
@@ -200,75 +299,79 @@ class _HomeScreenState extends State<HomeScreen> {
     final resolvedCount = _complaints
         .where((complaint) => complaint['status'] == 'Resolved')
         .length;
-    final showWideNavigation =
-        MediaQuery.sizeOf(context).width >= (_isAdmin ? 1200 : 900);
-
     return Scaffold(
-      appBar: AppBar(
+      bottomNavigationBar: compactNavigation
+          ? CommunityBottomNavigation(
+              selectedDestination: CommunityDestination.values[_selectedIndex],
+              isAdmin: _isAdmin,
+              onDestinationSelected: (destination) =>
+                  unawaited(_selectNavigation(destination.index)),
+            )
+          : null,
+      appBar: CommunityAppBar(
         title: Row(
           children: [
             Container(
               width: 40,
               height: 40,
               decoration: BoxDecoration(
-                color: const Color(0xFFE5F2E9),
+                color: Colors.white.withValues(alpha: 0.16),
                 borderRadius: BorderRadius.circular(13),
               ),
-              child: const Icon(
-                Icons.home_work_rounded,
-                color: Color(0xFF176B4D),
-              ),
+              child: const Icon(Icons.home_work_rounded, color: Colors.white),
             ),
-            const SizedBox(width: 10),
-            Text(
-              'Smart Community',
-              style: GoogleFonts.poppins(
-                color: const Color(0xFF173B2E),
-                fontSize: 17,
-                fontWeight: FontWeight.bold,
+            if (MediaQuery.sizeOf(context).width >= 420) ...[
+              const SizedBox(width: 10),
+              Flexible(
+                child: Text(
+                  'Smart Community',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.poppins(
+                    color: Colors.white,
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
               ),
-            ),
+            ],
           ],
         ),
+        selectedDestination: CommunityDestination.values[_selectedIndex],
+        isAdmin: _isAdmin,
+        showCompactNavigation: false,
+        onDestinationSelected: (destination) =>
+            _selectNavigation(destination.index),
         actions: [
-          if (showWideNavigation) ...[
-            _HeaderNavButton(
-              label: 'Home',
-              selected: _selectedIndex == 0,
-              onPressed: () => _selectNavigation(0),
-            ),
-            _HeaderNavButton(
-              label: 'Report a Problem',
-              selected: _selectedIndex == 1,
-              onPressed: () => _selectNavigation(1),
-            ),
-            _HeaderNavButton(
-              label: 'Track Reports',
-              selected: _selectedIndex == 2,
-              onPressed: () => _selectNavigation(2),
-            ),
-            if (_isAdmin)
-              _HeaderNavButton(
-                label: 'Admin Dashboard',
-                selected: _selectedIndex == 3,
-                onPressed: _openAdminDashboard,
+          if (!_isAdmin)
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeInOut,
+              decoration: BoxDecoration(
+                color: _showNotifications
+                    ? Colors.white.withValues(alpha: 0.16)
+                    : Colors.transparent,
+                shape: BoxShape.circle,
               ),
-          ] else
-            PopupMenuButton<int>(
-              tooltip: 'Navigation',
-              icon: const Icon(Icons.menu_rounded),
-              onSelected: _selectNavigation,
-              itemBuilder: (context) => [
-                PopupMenuItem(value: 0, child: Text('Home')),
-                PopupMenuItem(value: 1, child: Text('Report a Problem')),
-                PopupMenuItem(value: 2, child: Text('Track Reports')),
-                if (_isAdmin)
-                  const PopupMenuItem(value: 3, child: Text('Admin Dashboard')),
-              ],
+              child: IconButton(
+                tooltip: 'Notifications',
+                onPressed: _toggleNotifications,
+                icon: Badge(
+                  isLabelVisible: _unreadNotificationCount > 0,
+                  label: Text(
+                    _unreadNotificationCount > 99
+                        ? '99+'
+                        : '$_unreadNotificationCount',
+                  ),
+                  child: const Icon(Icons.notifications_none_rounded),
+                ),
+              ),
             ),
           IconButton(
-            tooltip: 'Refresh reports',
-            onPressed: _isLoading ? null : _refreshComplaints,
+            tooltip: _selectedIndex == CommunityDestination.admin.index
+                ? 'Refresh dashboard'
+                : 'Refresh reports',
+            onPressed: _refreshVisiblePage,
             icon: const Icon(Icons.refresh),
           ),
           IconButton(
@@ -278,214 +381,443 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: _refreshComplaints,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1120),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final pagePadding = constraints.maxWidth > 700 ? 28.0 : 18.0;
-                return ListView(
-                  controller: _scrollController,
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: EdgeInsets.fromLTRB(
-                    pagePadding,
-                    16,
-                    pagePadding,
-                    28,
+      body: Stack(
+        children: [
+          IgnorePointer(
+            ignoring:
+                _selectedIndex == CommunityDestination.report.index ||
+                _selectedIndex == CommunityDestination.trackReports.index ||
+                _selectedIndex == CommunityDestination.admin.index ||
+                _showNotifications,
+            child: AnimatedOpacity(
+              duration: const Duration(milliseconds: 320),
+              curve: Curves.easeInOut,
+              opacity:
+                  _selectedIndex == CommunityDestination.report.index ||
+                      _selectedIndex ==
+                          CommunityDestination.trackReports.index ||
+                      _selectedIndex == CommunityDestination.admin.index ||
+                      _showNotifications
+                  ? 0
+                  : 1,
+              child: RefreshIndicator(
+                key: const ValueKey('community-home'),
+                onRefresh: _refreshComplaints,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1120),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final pagePadding = constraints.maxWidth > 700
+                            ? 28.0
+                            : 18.0;
+                        return ListView(
+                          controller: _scrollController,
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: EdgeInsets.fromLTRB(
+                            pagePadding,
+                            16,
+                            pagePadding,
+                            28,
+                          ),
+                          children: [
+                            _HomeHero(
+                              firstName: firstName,
+                              onReport: _openComplaintForm,
+                            ),
+                            const SizedBox(height: 18),
+                            _AnnouncementsSection(
+                              announcements: _announcements,
+                              isLoading: _isLoadingAnnouncements,
+                              error: _announcementError,
+                              onRetry: _refreshAnnouncements,
+                            ),
+                            const SizedBox(height: 18),
+                            LayoutBuilder(
+                              builder: (context, statConstraints) {
+                                final columns = statConstraints.maxWidth >= 700
+                                    ? 4
+                                    : 2;
+                                final gap = 10.0;
+                                final cardWidth =
+                                    (statConstraints.maxWidth -
+                                        gap * (columns - 1)) /
+                                    columns;
+                                return Wrap(
+                                  spacing: gap,
+                                  runSpacing: gap,
+                                  children: [
+                                    _StatCard(
+                                      width: cardWidth,
+                                      count: _complaints.length,
+                                      label: 'Total reports',
+                                      icon: Icons.description_outlined,
+                                      color: const Color(0xFF24795A),
+                                    ),
+                                    _StatCard(
+                                      width: cardWidth,
+                                      count: pendingCount,
+                                      label: 'Pending',
+                                      icon: Icons.schedule_rounded,
+                                      color: const Color(0xFFB87916),
+                                    ),
+                                    _StatCard(
+                                      width: cardWidth,
+                                      count: ongoingCount,
+                                      label: 'In progress',
+                                      icon: Icons.handyman_outlined,
+                                      color: const Color(0xFF3B73B9),
+                                    ),
+                                    _StatCard(
+                                      width: cardWidth,
+                                      count: resolvedCount,
+                                      label: 'Resolved',
+                                      icon: Icons.check_circle_outline,
+                                      color: const Color(0xFF32805A),
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 28),
+                            const _SectionHeading(
+                              eyebrow: 'WHAT YOU CAN DO',
+                              title: 'Community services, made simpler',
+                              subtitle: 'A few taps can help make your neighborhood better.',
+                            ),
+                            const SizedBox(height: 14),
+                            LayoutBuilder(
+                              builder: (context, actionConstraints) {
+                                final columns =
+                                    actionConstraints.maxWidth >= 760 ? 3 : 1;
+                                final gap = 12.0;
+                                final cardWidth =
+                                    (actionConstraints.maxWidth -
+                                        gap * (columns - 1)) /
+                                    columns;
+                                return Wrap(
+                                  spacing: gap,
+                                  runSpacing: gap,
+                                  children: [
+                                    _ActionCard(
+                                      width: cardWidth,
+                                      icon: Icons.edit_note_rounded,
+                                      color: const Color(0xFF27845F),
+                                      title: 'Report a problem',
+                                      description: 'Tell us what needs attention in your area.',
+                                      actionLabel: 'Create a report',
+                                      onTap: _openComplaintForm,
+                                    ),
+                                    _ActionCard(
+                                      width: cardWidth,
+                                      icon: Icons.track_changes_rounded,
+                                      color: const Color(0xFF3977B8),
+                                      title: 'Track your reports',
+                                      description: 'Check the latest status of reports you submitted.',
+                                      actionLabel: 'View report status',
+                                      onTap: () => unawaited(
+                                        _selectNavigation(
+                                          CommunityDestination
+                                              .trackReports
+                                              .index,
+                                        ),
+                                      ),
+                                    ),
+                                    _ActionCard(
+                                      width: cardWidth,
+                                      icon: Icons.lightbulb_outline_rounded,
+                                      color: const Color(0xFFC17A18),
+                                      title: 'Make a helpful report',
+                                      description: 'Include a clear location and useful details.',
+                                      actionLabel: 'Reporting tips',
+                                      onTap: () => _scrollTo(_tipsSectionKey),
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 28),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                const Expanded(
+                                  child: _SectionHeading(
+                                    eyebrow: 'COMMUNITY UPDATES',
+                                    title: 'Recent reports',
+                                    subtitle:
+                                        'Reports submitted by the community.',
+                                  ),
+                                ),
+                                if (_complaints.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 3),
+                                    child: Text(
+                                      '${_complaints.length} total',
+                                      style: GoogleFonts.poppins(
+                                        color: const Color(0xFFA7B8AC),
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            if (_isLoading && _complaints.isEmpty)
+                              const Padding(
+                                padding: EdgeInsets.all(32),
+                                child: Center(
+                                  child: CircularProgressIndicator(),
+                                ),
+                              )
+                            else if (_loadError != null && _complaints.isEmpty)
+                              _LoadError(
+                                message: _loadError!,
+                                onRetry: _refreshComplaints,
+                              )
+                            else if (_complaints.isEmpty)
+                              Card(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(22),
+                                  child: Column(
+                                    children: [
+                                      const Icon(
+                                        Icons.forum_outlined,
+                                        size: 34,
+                                        color: Color(0xFF6D8B7B),
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Text(
+                                        'No reports yet',
+                                        style: GoogleFonts.poppins(
+                                          fontWeight: FontWeight.w600,
+                                          color: const Color(0xFFE6F3EA),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        'Be the first to let your community know about an issue.',
+                                        textAlign: TextAlign.center,
+                                        style: GoogleFonts.poppins(
+                                          fontSize: 12,
+                                          color: const Color(0xFFA7B8AC),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            else
+                              for (final complaint in _complaints)
+                                _ComplaintCard(
+                                  key: _complaintId(complaint) == null
+                                      ? null
+                                      : _complaintKeyFor(
+                                          _complaintId(complaint)!,
+                                        ),
+                                  complaint: complaint,
+                                  isAdmin: _isAdmin,
+                                  onStatusChanged: _updateStatus,
+                                ),
+                            const SizedBox(height: 24),
+                            _TipsCard(key: _tipsSectionKey),
+                          ],
+                        );
+                      },
+                    ),
                   ),
-                  children: [
-                    _HomeHero(
-                      firstName: firstName,
-                      onReport: _openComplaintForm,
-                    ),
-                    const SizedBox(height: 18),
-                    _AnnouncementsSection(
-                      announcements: _announcements,
-                      isLoading: _isLoadingAnnouncements,
-                      error: _announcementError,
-                      onRetry: _refreshAnnouncements,
-                    ),
-                    const SizedBox(height: 18),
-                    LayoutBuilder(
-                      builder: (context, statConstraints) {
-                        final columns = statConstraints.maxWidth >= 700 ? 4 : 2;
-                        final gap = 10.0;
-                        final cardWidth =
-                            (statConstraints.maxWidth - gap * (columns - 1)) /
-                            columns;
-                        return Wrap(
-                          spacing: gap,
-                          runSpacing: gap,
-                          children: [
-                            _StatCard(
-                              width: cardWidth,
-                              count: _complaints.length,
-                              label: 'Total reports',
-                              icon: Icons.description_outlined,
-                              color: const Color(0xFF24795A),
-                            ),
-                            _StatCard(
-                              width: cardWidth,
-                              count: pendingCount,
-                              label: 'Pending',
-                              icon: Icons.schedule_rounded,
-                              color: const Color(0xFFB87916),
-                            ),
-                            _StatCard(
-                              width: cardWidth,
-                              count: ongoingCount,
-                              label: 'In progress',
-                              icon: Icons.handyman_outlined,
-                              color: const Color(0xFF3B73B9),
-                            ),
-                            _StatCard(
-                              width: cardWidth,
-                              count: resolvedCount,
-                              label: 'Resolved',
-                              icon: Icons.check_circle_outline,
-                              color: const Color(0xFF32805A),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 28),
-                    const _SectionHeading(
-                      eyebrow: 'WHAT YOU CAN DO',
-                      title: 'Community services, made simpler',
-                      subtitle:
-                          'A few taps can help make your neighborhood better.',
-                    ),
-                    const SizedBox(height: 14),
-                    LayoutBuilder(
-                      builder: (context, actionConstraints) {
-                        final columns = actionConstraints.maxWidth >= 760
-                            ? 3
-                            : 1;
-                        final gap = 12.0;
-                        final cardWidth =
-                            (actionConstraints.maxWidth - gap * (columns - 1)) /
-                            columns;
-                        return Wrap(
-                          spacing: gap,
-                          runSpacing: gap,
-                          children: [
-                            _ActionCard(
-                              width: cardWidth,
-                              icon: Icons.edit_note_rounded,
-                              color: const Color(0xFF27845F),
-                              title: 'Report a problem',
-                              description:
-                                  'Tell us what needs attention in your area.',
-                              actionLabel: 'Create a report',
-                              onTap: _openComplaintForm,
-                            ),
-                            _ActionCard(
-                              width: cardWidth,
-                              icon: Icons.track_changes_rounded,
-                              color: const Color(0xFF3977B8),
-                              title: 'Track your reports',
-                              description: 'Check the latest status of reports you submitted.',
-                              actionLabel: 'View report status',
-                              onTap: () => _scrollTo(_reportsSectionKey),
-                            ),
-                            _ActionCard(
-                              width: cardWidth,
-                              icon: Icons.lightbulb_outline_rounded,
-                              color: const Color(0xFFC17A18),
-                              title: 'Make a helpful report',
-                              description: 'Include a clear location and useful details.',
-                              actionLabel: 'Reporting tips',
-                              onTap: () => _scrollTo(_tipsSectionKey),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 28),
-                    Row(
-                      key: _reportsSectionKey,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        const Expanded(
-                          child: _SectionHeading(
-                            eyebrow: 'COMMUNITY UPDATES',
-                            title: 'Recent reports',
-                            subtitle: 'Reports submitted by the community.',
-                          ),
-                        ),
-                        if (_complaints.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 3),
-                            child: Text(
-                              '${_complaints.length} total',
-                              style: GoogleFonts.poppins(
-                                color: const Color(0xFF557267),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    if (_isLoading && _complaints.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.all(32),
-                        child: Center(child: CircularProgressIndicator()),
-                      )
-                    else if (_loadError != null && _complaints.isEmpty)
-                      _LoadError(
-                        message: _loadError!,
-                        onRetry: _refreshComplaints,
-                      )
-                    else if (_complaints.isEmpty)
-                      Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(22),
-                          child: Column(
-                            children: [
-                              const Icon(
-                                Icons.forum_outlined,
-                                size: 34,
-                                color: Color(0xFF6D8B7B),
-                              ),
-                              const SizedBox(height: 10),
-                              Text(
-                                'No reports yet',
-                                style: GoogleFonts.poppins(
-                                  fontWeight: FontWeight.w600,
-                                  color: const Color(0xFF173B2E),
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Be the first to let your community know about an issue.',
-                                textAlign: TextAlign.center,
-                                style: GoogleFonts.poppins(
-                                  fontSize: 12,
-                                  color: const Color(0xFF718078),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      )
-                    else
-                      for (final complaint in _complaints)
-                        _ComplaintCard(
-                          complaint: complaint,
-                          isAdmin: _isAdmin,
-                          onStatusChanged: _updateStatus,
-                        ),
-                    const SizedBox(height: 24),
-                    _TipsCard(key: _tipsSectionKey),
-                  ],
+                ),
+              ),
+            ),
+          ),
+          Positioned.fill(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 320),
+              reverseDuration: const Duration(milliseconds: 240),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, animation) {
+                final position = animation.drive(
+                  Tween<Offset>(
+                    begin: const Offset(0.025, 0),
+                    end: Offset.zero,
+                  ).chain(CurveTween(curve: Curves.easeOutCubic)),
+                );
+                return FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(position: position, child: child),
                 );
               },
+              child: _showNotifications
+                  ? NotificationsScreen(
+                      key: const ValueKey('notifications'),
+                      embedded: true,
+                      onNotificationSelected: _openLinkedReport,
+                    )
+                  : _selectedIndex == CommunityDestination.trackReports.index
+                  ? _TrackReportsPage(
+                      key: const ValueKey('track-reports'),
+                      complaints: _complaints,
+                      isLoading: _isLoading,
+                      error: _loadError,
+                      isAdmin: _isAdmin,
+                      scrollController: _trackScrollController,
+                      complaintKeyFor: _trackComplaintKeyFor,
+                      onRefresh: _refreshComplaints,
+                      onStatusChanged: _updateStatus,
+                    )
+                  : _selectedIndex == CommunityDestination.report.index
+                  ? ComplaintFormScreen(
+                      key: const ValueKey('complaint-form'),
+                      embedded: true,
+                      onSubmitted: _handleComplaintSubmitted,
+                    )
+                  : _selectedIndex == CommunityDestination.admin.index
+                  ? AdminDashboardScreen(
+                      key: const ValueKey('admin-dashboard'),
+                      user: widget.user,
+                      embedded: true,
+                      onRefreshChanged: _registerAdminDashboardRefresh,
+                      onDestinationSelected: (destination) =>
+                          unawaited(_selectNavigation(destination.index)),
+                    )
+                  : const SizedBox.expand(key: ValueKey('empty-overlay')),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TrackReportsPage extends StatelessWidget {
+  const _TrackReportsPage({
+    super.key,
+    required this.complaints,
+    required this.isLoading,
+    required this.error,
+    required this.isAdmin,
+    required this.scrollController,
+    required this.complaintKeyFor,
+    required this.onRefresh,
+    required this.onStatusChanged,
+  });
+
+  final List<Map<String, dynamic>> complaints;
+  final bool isLoading;
+  final String? error;
+  final bool isAdmin;
+  final ScrollController scrollController;
+  final GlobalKey Function(int complaintId) complaintKeyFor;
+  final Future<void> Function() onRefresh;
+  final Future<void> Function(int complaintId, String status) onStatusChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return RefreshIndicator(
+      onRefresh: onRefresh,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1120),
+          child: ListView(
+            controller: scrollController,
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(18, 20, 18, 28),
+            children: [
+              _SectionHeading(
+                eyebrow: 'REPORT TRACKER',
+                title: isAdmin
+                    ? 'Track community reports'
+                    : 'Track your reports',
+                subtitle: isAdmin
+                    ? 'Review the latest status of community submissions.'
+                    : 'Follow updates on the reports you have submitted.',
+              ),
+              const SizedBox(height: 16),
+              if (isLoading && complaints.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(40),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (error != null && complaints.isEmpty)
+                _LoadError(message: error!, onRetry: onRefresh)
+              else if (complaints.isEmpty)
+                const Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Column(
+                      children: [
+                        Icon(
+                          Icons.track_changes_rounded,
+                          size: 36,
+                          color: Color(0xFF6D8B7B),
+                        ),
+                        SizedBox(height: 10),
+                        Text(
+                          'No reports to track yet',
+                          style: TextStyle(
+                            color: Color(0xFFE6F3EA),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        SizedBox(height: 4),
+                        Text(
+                          'Your submitted reports and their status updates will appear here.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Color(0xFFA7B8AC),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else ...[
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.receipt_long_outlined,
+                          color: Color(0xFF00D878),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            '${complaints.length} ${complaints.length == 1 ? 'report' : 'reports'}',
+                            style: const TextStyle(
+                              color: Color(0xFFE6F3EA),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Refresh reports',
+                          onPressed: onRefresh,
+                          icon: const Icon(Icons.refresh),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (error != null) ...[
+                  _LoadError(message: error!, onRetry: onRefresh),
+                  const SizedBox(height: 8),
+                ],
+                for (final complaint in complaints)
+                  _ComplaintCard(
+                    key: _complaintId(complaint) == null
+                        ? null
+                        : complaintKeyFor(_complaintId(complaint)!),
+                    complaint: complaint,
+                    isAdmin: isAdmin,
+                    onStatusChanged: onStatusChanged,
+                  ),
+              ],
+            ],
           ),
         ),
       ),
@@ -559,7 +891,7 @@ class _AnnouncementCard extends StatelessWidget {
       'No details provided.',
     );
     final date = _announcementText(announcement, 'created_at');
-    final color = emergency ? const Color(0xFFC74343) : const Color(0xFF176B4D);
+    final color = emergency ? const Color(0xFFC74343) : const Color(0xFF00D878);
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
@@ -581,7 +913,7 @@ class _AnnouncementCard extends StatelessWidget {
                   Text(
                     title,
                     style: GoogleFonts.poppins(
-                      color: const Color(0xFF173B2E),
+                      color: const Color(0xFFE6F3EA),
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
                     ),
@@ -593,7 +925,7 @@ class _AnnouncementCard extends StatelessWidget {
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFFDE7E7),
+                        color: const Color(0xFF35191A),
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: const Text(
@@ -611,7 +943,7 @@ class _AnnouncementCard extends StatelessWidget {
               Text(
                 content,
                 style: GoogleFonts.poppins(
-                  color: const Color(0xFF566B61),
+                  color: const Color(0xFFB6C8BA),
                   fontSize: 13,
                 ),
               ),
@@ -620,7 +952,7 @@ class _AnnouncementCard extends StatelessWidget {
                 Text(
                   date,
                   style: GoogleFonts.poppins(
-                    color: const Color(0xFF7B8D84),
+                    color: const Color(0xFF8EA396),
                     fontSize: 11,
                   ),
                 ),
@@ -642,39 +974,6 @@ String _announcementText(
   return value == null || value.toString().trim().isEmpty
       ? fallback
       : value.toString().trim();
-}
-
-class _HeaderNavButton extends StatelessWidget {
-  const _HeaderNavButton({
-    required this.label,
-    required this.selected,
-    required this.onPressed,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return TextButton(
-      onPressed: onPressed,
-      style: TextButton.styleFrom(
-        foregroundColor: selected
-            ? const Color(0xFF176B4D)
-            : const Color(0xFF607168),
-        backgroundColor: selected
-            ? const Color(0xFFE5F2E9)
-            : Colors.transparent,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ),
-      child: Text(
-        label,
-        style: GoogleFonts.poppins(fontWeight: FontWeight.w600, fontSize: 13),
-      ),
-    );
-  }
 }
 
 class _HomeHero extends StatelessWidget {
@@ -752,7 +1051,7 @@ class _HomeHero extends StatelessWidget {
             label: const Text('Report a problem'),
             style: FilledButton.styleFrom(
               backgroundColor: Colors.white,
-              foregroundColor: const Color(0xFF176B4D),
+              foregroundColor: const Color(0xFF007A43),
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
@@ -794,7 +1093,7 @@ class _SectionHeading extends StatelessWidget {
         Text(
           title,
           style: GoogleFonts.poppins(
-            color: const Color(0xFF173B2E),
+            color: const Color(0xFFE6F3EA),
             fontSize: 18,
             fontWeight: FontWeight.bold,
           ),
@@ -802,7 +1101,7 @@ class _SectionHeading extends StatelessWidget {
         Text(
           subtitle,
           style: GoogleFonts.poppins(
-            color: const Color(0xFF718078),
+            color: const Color(0xFFA7B8AC),
             fontSize: 12,
           ),
         ),
@@ -852,7 +1151,7 @@ class _StatCard extends StatelessWidget {
                     Text(
                       '$count',
                       style: GoogleFonts.poppins(
-                        color: const Color(0xFF173B2E),
+                        color: const Color(0xFFE6F3EA),
                         fontSize: 18,
                         height: 1.2,
                         fontWeight: FontWeight.bold,
@@ -863,7 +1162,7 @@ class _StatCard extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.poppins(
-                        color: const Color(0xFF718078),
+                        color: const Color(0xFFA7B8AC),
                         fontSize: 10,
                       ),
                     ),
@@ -923,7 +1222,7 @@ class _ActionCard extends StatelessWidget {
                 Text(
                   title,
                   style: GoogleFonts.poppins(
-                    color: const Color(0xFF173B2E),
+                    color: const Color(0xFFE6F3EA),
                     fontSize: 14,
                     fontWeight: FontWeight.bold,
                   ),
@@ -932,7 +1231,7 @@ class _ActionCard extends StatelessWidget {
                 Text(
                   description,
                   style: GoogleFonts.poppins(
-                    color: const Color(0xFF718078),
+                    color: const Color(0xFFA7B8AC),
                     fontSize: 11,
                     height: 1.45,
                   ),
@@ -941,7 +1240,7 @@ class _ActionCard extends StatelessWidget {
                 Text(
                   '$actionLabel  →',
                   style: GoogleFonts.poppins(
-                    color: const Color(0xFF176B4D),
+                    color: const Color(0xFF00D878),
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
                   ),
@@ -970,7 +1269,7 @@ class _TipsCard extends StatelessWidget {
               width: 40,
               height: 40,
               decoration: BoxDecoration(
-                color: const Color(0xFFFFF2D8),
+                color: const Color(0xFF29341D),
                 borderRadius: BorderRadius.circular(12),
               ),
               child: const Icon(
@@ -988,7 +1287,7 @@ class _TipsCard extends StatelessWidget {
                     style: GoogleFonts.poppins(
                       fontSize: 14,
                       fontWeight: FontWeight.bold,
-                      color: const Color(0xFF173B2E),
+                      color: const Color(0xFFE6F3EA),
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -997,7 +1296,7 @@ class _TipsCard extends StatelessWidget {
                     style: GoogleFonts.poppins(
                       fontSize: 12,
                       height: 1.5,
-                      color: const Color(0xFF718078),
+                      color: const Color(0xFFA7B8AC),
                     ),
                   ),
                 ],
@@ -1035,6 +1334,7 @@ class _LoadError extends StatelessWidget {
 
 class _ComplaintCard extends StatelessWidget {
   const _ComplaintCard({
+    super.key,
     required this.complaint,
     required this.isAdmin,
     required this.onStatusChanged,
@@ -1106,7 +1406,7 @@ class _ComplaintCard extends StatelessWidget {
               Text(
                 'Admin update: $adminRemark',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: const Color(0xFF176B4D),
+                  color: const Color(0xFF00D878),
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -1159,6 +1459,11 @@ class _ComplaintCard extends StatelessWidget {
       ),
     );
   }
+}
+
+int? _complaintId(Map<String, dynamic> complaint) {
+  final value = complaint['id'];
+  return value is num ? value.toInt() : int.tryParse('$value');
 }
 
 class _StatusBadge extends StatelessWidget {
